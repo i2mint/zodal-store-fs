@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFsContentProvider, createFsProvider } from '../src/index.js';
@@ -30,12 +30,60 @@ describe('a missing item rejects with NotFound', () => {
     expect((await p.getList({})).total).toBe(0);
   });
 
-  it('directory: when the folder is gone (an unmounted share) the store is out of reach, not empty', async () => {
-    const p = providers.directory();
+  it.each(['directory', 'file', 'content'] as const)('%s: when the folder is gone (an unmounted share) the store is out of reach, not empty', async (name) => {
+    mkdirSync(join(dir, 'share'));
+    const path = join(dir, 'share', name === 'file' ? 's.json' : 's');
+    const p = name === 'content' ? createFsContentProvider<Row>({ path, contentFields: ['body'] } as any) : createFsProvider<Row>({ path, mode: name });
     await p.create({ id: '1', name: 'a' });
-    renameSync(join(dir, 's'), join(dir, 'moved'));
-    for (const call of [() => p.getOne('1'), () => p.update('1', { name: 'b' }), () => p.updateMany(['1'], { name: 'b' }), () => p.delete('1')]) {
-      await expect(call()).rejects.toMatchObject({ code: 'ENOENT' });
+    renameSync(join(dir, 'share'), join(dir, 'moved'));
+    const calls = [() => p.getOne('1'), () => p.update('1', { name: 'b' }), () => p.updateMany(['1'], { name: 'b' }), () => p.delete('1'), () => p.deleteMany(['1'])];
+    for (const call of calls) {
+      const error = await call().then(() => undefined, (err) => err);
+      expect(error?.message).toMatch(/folder is gone/);
+      expect([error.name, error.code, error.cause.code]).toEqual(['Error', undefined, 'ENOENT']); // nothing reads it as "no such item"
+    }
+    if (name !== 'directory') await expect(p.create({ id: '1', name: 'new' })).rejects.toThrow(/folder is gone/);
+    renameSync(join(dir, 'moved'), join(dir, 'share'));
+    expect((await p.getOne('1')).name).toBe('a');
+  });
+
+  it('file: a corrupt or unreadable file is not an empty store, and is never replaced', async () => {
+    const p = providers.file();
+    const path = join(dir, 's.json');
+    const damaged = '[{"id":"1","name":"precious"},{"id":"2"';
+    writeFileSync(path, damaged);
+    for (const call of [() => p.getOne('1'), () => p.delete('1'), () => p.updateMany(['1'], {}), () => p.deleteMany(['1']), () => p.create({ id: '1', name: 'new' }), () => p.getList({})]) {
+      await expect(call()).rejects.toThrow(SyntaxError);
+    }
+    expect(readFileSync(path, 'utf-8')).toBe(damaged);
+    writeFileSync(path, ''); // no content at all is no items
+    expect((await p.getList({})).total).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder it may not read is an error for bulk calls too', async () => {
+    for (const make of [providers.directory, providers.content]) {
+      const p = make();
+      await p.create({ id: '1', name: 'a' });
+      chmodSync(join(dir, 's'), 0o000);
+      try {
+        for (const call of [() => p.getOne('1'), () => p.updateMany(['1'], { name: 'b' }), () => p.deleteMany(['1'])]) {
+          await expect(call()).rejects.toMatchObject({ code: 'EACCES' });
+        }
+      } finally {
+        chmodSync(join(dir, 's'), 0o755);
+      }
+      await p.delete('1');
+    }
+  });
+
+  it('an id too long for a file name has no item', async () => {
+    const long = 'x'.repeat(300);
+    for (const make of [providers.directory, providers.content]) {
+      const p = make();
+      await p.create({ id: '1', name: 'a' });
+      await expect(p.getOne(long)).rejects.toMatchObject({ name: 'NotFound' });
+      expect(await p.updateMany([long, '1'], { name: 'b' })).toHaveLength(1);
+      await p.deleteMany([long, '1']);
     }
   });
 

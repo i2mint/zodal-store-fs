@@ -9,10 +9,10 @@
  */
 
 import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
-import { isNoSuchFile, notFound } from './not-found.js';
+import { isNoSuchFile, notFound, unreachable } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -57,6 +57,9 @@ export function createFsProvider<T extends Record<string, any>>(
     }
   }
 
+  /** The folder that holds the store's file or files. */
+  const folder = mode === 'directory' ? storagePath : dirname(storagePath);
+
   // --- Storage helpers ---
 
   /** Directory mode: the file holding item `id`. Throws on an id that could escape the store. */
@@ -66,12 +69,17 @@ export function createFsProvider<T extends Record<string, any>>(
 
   function readAllItems(): T[] {
     if (mode === 'file') {
+      let raw: string;
       try {
-        const raw = readFileSync(storagePath, 'utf-8');
-        return JSON.parse(raw);
-      } catch {
+        raw = readFileSync(storagePath, 'utf-8');
+      } catch (err) {
+        // A file that was removed is an empty store. One that cannot be read is not, nor is a corrupt
+        // one: the next write would replace it.
+        if (!isNoSuchFile(err)) throw err;
+        if (!existsSync(folder)) throw unreachable(folder, err);
         return [];
       }
+      return raw.trim() ? JSON.parse(raw) : [];
     }
     // directory mode
     const files = readdirSync(storagePath).filter(f => f.endsWith('.json'));
@@ -110,10 +118,11 @@ export function createFsProvider<T extends Record<string, any>>(
 
   /**
    * Why a call on item `id`'s file failed: `NotFound` when the file is not there. The folder is made
-   * with the provider, so without it the store is out of reach (an unmounted share), not empty.
+   * with the provider, so when it is gone the store is out of reach, not empty.
    */
   function itemError(err: unknown, id: string): unknown {
-    return isNoSuchFile(err) && existsSync(storagePath) ? notFound(id) : err;
+    if (!isNoSuchFile(err)) return err;
+    return existsSync(folder) ? notFound(id) : unreachable(folder, err);
   }
 
   function getItemId(item: T): string {
@@ -220,7 +229,8 @@ export function createFsProvider<T extends Record<string, any>>(
         try {
           removeItem(id);
         } catch (err) {
-          if (!isNoSuchFile(err)) throw err;
+          const why = itemError(err, id);
+          if ((why as Error).name !== 'NotFound') throw why;
         }
       }
     },

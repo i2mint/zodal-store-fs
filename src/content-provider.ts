@@ -15,7 +15,7 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
-import { isNoSuchFile, notFound } from './not-found.js';
+import { isNoSuchFile, notFound, unreachable } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -88,15 +88,41 @@ export function createFsContentProvider<T extends Record<string, any>>(
   function metaPath(id: string): string {
     return join(basePath, `${assertSafeId(id, idPolicy)}.json`);
   }
-  async function exists(id: string): Promise<boolean> {
+  /**
+   * Is the folder there? It is made at the first write, so until this provider has seen it, no
+   * folder is an empty store; after that, the store is out of reach (an unmounted share).
+   */
+  let seen = false;
+  async function folderIsThere(): Promise<boolean> {
     try {
-      await fs.access(metaPath(id));
+      await fs.access(basePath);
+      seen = true;
       return true;
-    } catch {
+    } catch (err) {
+      if (!isNoSuchFile(err)) throw err;
+      if (seen) throw unreachable(basePath, err);
       return false;
     }
   }
 
+  /** `NotFound` when item `id`'s file is not there; throws when the whole folder is gone. */
+  async function itemError(err: unknown, id: string): Promise<unknown> {
+    if (!isNoSuchFile(err)) return err;
+    await folderIsThere();
+    return notFound(id);
+  }
+
+  async function exists(id: string): Promise<boolean> {
+    try {
+      await fs.access(metaPath(id));
+      seen = true;
+      return true;
+    } catch (err) {
+      const why = await itemError(err, id);
+      if ((why as Error).name !== 'NotFound') throw why;
+      return false;
+    }
+  }
 
   function contentPath(id: string, field: string): string {
     return join(basePath, `${assertSafeId(id, idPolicy)}.${field}.${contentExtension}`);
@@ -107,15 +133,18 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function ensureDir(): Promise<void> {
+    if (await folderIsThere()) return;
     await fs.mkdir(basePath, { recursive: true });
+    seen = true;
   }
 
   async function readMeta(id: string): Promise<Record<string, any>> {
     let raw: string;
     try {
       raw = await fs.readFile(metaPath(id), 'utf-8');
+      seen = true;
     } catch (err) {
-      throw isNoSuchFile(err) ? notFound(id) : err;
+      throw await itemError(err, id);
     }
     return JSON.parse(raw);
   }
@@ -256,7 +285,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
       try {
         await fs.unlink(metaPath(id));
       } catch (err) {
-        throw isNoSuchFile(err) ? notFound(id) : err;
+        throw await itemError(err, id);
       }
     },
 

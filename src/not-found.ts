@@ -6,5 +6,11 @@ export function notFound(id: string): Error & { id: string } {
   return Object.assign(new Error(`Item not found: ${id}`), { name: 'NotFound', id });
 }
 
-/** Did a filesystem call fail because the file is not there? */
-export const isNoSuchFile = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === 'ENOENT';
+/** Did a filesystem call fail because there is no such file (or no file can have so long a name)? */
+export const isNoSuchFile = (err: unknown): boolean => ['ENOENT', 'ENAMETOOLONG'].includes(String((err as { code?: unknown } | null)?.code));
+
+/**
+ * The store's folder is gone (an unmounted share, a renamed folder): out of reach, not empty. The
+ * filesystem's error is the `cause`, not the error itself, whose `ENOENT` reads as "no such item".
+ */
+export const unreachable = (path: string, cause?: unknown): Error => new Error(`The store's folder is gone: ${path}`, { cause });
