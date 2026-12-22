@@ -184,10 +184,11 @@ export function createFsContentProvider<T extends Record<string, any>>(
 
   async function listAllMeta(): Promise<Record<string, any>[]> {
     await folder.ensure();
-    const files = await fs.readdir(basePath);
+    const entries = await fs.readdir(basePath, { withFileTypes: true });
     const items: Record<string, any>[] = [];
-    for (const file of files) {
-      if (file.endsWith('.json')) {
+    for (const entry of entries) {
+      const file = entry.name;
+      if (file.endsWith('.json') && !entry.isDirectory()) {
         let raw: string;
         try {
           raw = await fs.readFile(join(basePath, file), 'utf-8');
