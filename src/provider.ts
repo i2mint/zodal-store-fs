@@ -9,7 +9,7 @@
  */
 
 import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
 import { isNoSuchFile, notFound, unreachable, writeError } from './not-found.js';
@@ -57,15 +57,21 @@ export function createFsProvider<T extends Record<string, any>>(
     }
   }
 
+  /** Where the link `file` leads, one step. */
+  function linkTarget(file: string): string {
+    const target = readlinkSync(file);
+    if (process.platform === 'win32') return resolve(realpathSync(dirname(file)), target);
+    // Not `resolve` or `join`: they drop `alias/..` as text, and when `alias` is itself a link, the system
+    // goes to the parent of the folder it leads to.
+    return isAbsolute(target) ? target : `${dirname(file)}/${target}`;
+  }
+
   /** The folder that holds the store's file or files; for a file that is a link, the one its target is in. */
   function folderOf(): string {
     if (mode === 'directory') return storagePath;
     let file = storagePath;
     while (existsSync(dirname(file)) && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      const target = readlinkSync(file);
-      // Not `resolve` or `join`, nor the plain `realpathSync`: they drop `alias/..` as text, and when `alias`
-      // is itself a link, the system goes to the parent of the folder it leads to.
-      file = isAbsolute(target) ? target : `${realpathSync.native(dirname(file))}${sep}${target}`;
+      file = linkTarget(file);
     }
     return dirname(file);
   }

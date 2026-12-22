@@ -81,7 +81,7 @@ describe('a missing item rejects with NotFound', () => {
       await Promise.all([p.getList({}), ...Array.from({ length: 10 }, (_, i) => p.create({ id: String(i), name: 'a' })), p.getList({})]);
       expect((await p.getList({})).total).toBe(10);
     }
-  });
+  }, 60_000); // about 2 s of file writes, more than the default 5 s on a busy machine
 
   it('content: reading content is having seen the folder', async () => {
     const path = join(dir, 's');
