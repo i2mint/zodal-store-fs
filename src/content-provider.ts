@@ -188,10 +188,17 @@ export function createFsContentProvider<T extends Record<string, any>>(
     const items: Record<string, any>[] = [];
     for (const file of files) {
       if (file.endsWith('.json')) {
+        let raw: string;
         try {
-          const raw = await fs.readFile(join(basePath, file), 'utf-8');
+          raw = await fs.readFile(join(basePath, file), 'utf-8');
+        } catch (err) {
+          if (!isNoSuchFile(err)) throw err; // left out, it would read as "no such item"
+          await folder.isThere(); // throws when the whole folder is gone
+          continue; // a link to nothing, or a file removed since the listing
+        }
+        try {
           items.push(JSON.parse(raw));
-        } catch { /* skip */ }
+        } catch { /* not JSON, so not an item of this store */ }
       }
     }
     return items;

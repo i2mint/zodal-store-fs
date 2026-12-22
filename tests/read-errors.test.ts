@@ -132,6 +132,15 @@ describe('a file that cannot be read or deleted is not a missing one', () => {
     expect(existsSync(join(store, '1', 'thumb.bin'))).toBe(false);
   });
 
+  it('content: getList reports an item it cannot read, and passes over what is not JSON', async () => {
+    const p = createFsContentProvider<Doc>({ path: store, contentFields: ['body'] });
+    await p.create({ id: '1', name: 'a' });
+    writeFileSync(join(store, 'notes.json'), 'not json');
+    expect((await p.getList({})).total).toBe(1);
+    mkdirSync(join(store, '2.json')); // reading a folder fails, on every system
+    await expect(p.getList({})).rejects.toThrow();
+  });
+
   it('content: an item whose content cannot be deleted stays, and can be deleted later', async () => {
     const p = createFsContentProvider<Doc>({ path: store, contentFields: ['body', 'thumb'] });
     await p.create({ id: '1', name: 'a', thumb: 'small' });
