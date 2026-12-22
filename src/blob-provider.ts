@@ -31,6 +31,8 @@ import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
+import { isNoSuchFile, unlinkAll, writeError } from './not-found.js';
+import { storeFolder } from './store-folder.js';
 
 export interface FsBlobProviderOptions {
   /** Base directory for blob storage. */
@@ -58,6 +60,7 @@ export function createFsBlobProvider<T extends Record<string, any>>(
   const extension = options.extension ?? 'bin';
   assertPortableNameParts([...contentFields, extension], idPolicy, 'createFsBlobProvider');
   const contentSet = new Set(contentFields);
+  const folder = storeFolder(basePath);
 
   /** The directory holding item `id`'s blobs. Throws on an id that could escape the store. */
   function blobDir(id: string): string {
@@ -68,51 +71,96 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     return join(blobDir(id), `${field}.${extension}`);
   }
 
-  async function ensureDir(id: string): Promise<void> {
-    await fs.mkdir(blobDir(id), { recursive: true });
+  async function makeBlobDir(id: string): Promise<void> {
+    try {
+      await fs.mkdir(blobDir(id)); // not `recursive`, which would make a store that has just gone again, empty
+    } catch (err) {
+      if ((err as { code?: unknown }).code !== 'EEXIST') throw err;
+    }
   }
 
   async function putBlob(id: string, field: string, content: unknown): Promise<void> {
-    await ensureDir(id);
-    if (Buffer.isBuffer(content)) {
-      await fs.writeFile(blobPath(id, field), content);
-    } else if (content instanceof Uint8Array) {
-      await fs.writeFile(blobPath(id, field), content);
-    } else if (typeof content === 'string') {
-      await fs.writeFile(blobPath(id, field), content, 'utf-8');
-    } else {
-      await fs.writeFile(blobPath(id, field), JSON.stringify(content));
+    const path = blobPath(id, field);
+    await folder.ensure();
+    try {
+      await makeBlobDir(id);
+      if (Buffer.isBuffer(content) || content instanceof Uint8Array) {
+        await fs.writeFile(path, content);
+      } else if (typeof content === 'string') {
+        await fs.writeFile(path, content, 'utf-8');
+      } else {
+        await fs.writeFile(path, JSON.stringify(content));
+      }
+    } catch (err) {
+      throw writeError(err, id);
     }
   }
 
-  async function getBlob(id: string, field: string): Promise<Buffer> {
-    return fs.readFile(blobPath(id, field));
+  /**
+   * The bytes of a field, or `undefined` when nothing is stored there. Any other failure is thrown:
+   * read as "no content", it would let a caller that writes only what is absent replace the content.
+   */
+  async function getBlob(id: string, field: string): Promise<Buffer | undefined> {
+    try {
+      const content = await fs.readFile(blobPath(id, field));
+      folder.saw();
+      return content;
+    } catch (err) {
+      if (!isNoSuchFile(err)) throw err;
+      await folder.isThere(); // throws when the whole folder is gone
+      return undefined;
+    }
+  }
+
+  /**
+   * The id a list call asks about, or `undefined` for a call without a filter. The bifurcated provider of
+   * @zodal/store 0.2 asks "do you hold this id?" when `getOne` fails, and takes a total of 0 for "no
+   * content", which `ifAbsent` then replaces. So a filter that cannot be answered here (another `idField`
+   * than this provider's, for one) is an error, never a 0.
+   */
+  function askedId(params?: GetListParams): string | undefined {
+    const filter = params?.filter as { field?: unknown; operator?: unknown; value?: unknown } | undefined;
+    if (filter == null) return undefined;
+    if (filter.field === idField && filter.operator === 'eq' && filter.value != null) return String(filter.value);
+    throw new Error(`createFsBlobProvider.getList answers no filter but { field: '${idField}', operator: 'eq' }: it holds content only`);
+  }
+
+  /** Is there anything (a link included) where item `id`'s blobs go? */
+  async function holds(id: string): Promise<boolean> {
+    try {
+      await fs.lstat(blobDir(id));
+      return true;
+    } catch (err) {
+      if (!isNoSuchFile(err)) throw err;
+      await folder.isThere(); // throws when the whole folder is gone
+      return false;
+    }
   }
 
   async function deleteBlobs(id: string): Promise<void> {
-    assertSafeId(id, idPolicy); // before the best-effort unlinks below, which swallow errors
-    for (const field of contentFields) {
-      try { await fs.unlink(blobPath(id, field)); } catch { /* may not exist */ }
-    }
-    // Try to remove the directory (will fail if not empty, which is fine)
-    try { await fs.rmdir(blobDir(id)); } catch { /* may have other files */ }
+    const dir = blobDir(id);
+    const paths = contentFields.map((field) => blobPath(id, field));
+    await folder.isThere(); // throws when the whole folder is gone
+    await unlinkAll(paths);
+    // Try to remove the directory (will fail if not empty, which is fine: it holds no blob of this store)
+    try { await fs.rmdir(dir); } catch { /* may have other files */ }
   }
 
   return {
-    async getList(): Promise<GetListResult<T>> {
-      // Content-only provider — metadata provider handles listing
-      return { data: [], total: 0 };
+    async getList(params?: GetListParams): Promise<GetListResult<T>> {
+      // Content-only provider: the metadata provider handles listing. This one says only whether it holds an id.
+      const id = askedId(params);
+      if (id === undefined) await folder.isThere(); // throws when the whole folder is gone
+      if (id === undefined || !(await holds(id))) return { data: [], total: 0 };
+      return { data: [{ [idField]: id } as T], total: 1 };
     },
 
     async getOne(id: string): Promise<T> {
-      assertSafeId(id, idPolicy); // before the per-field reads below, which swallow errors
+      assertSafeId(id, idPolicy); // with no content fields, nothing below checks it
       const result: Record<string, any> = { [idField]: id };
       for (const field of contentFields) {
-        try {
-          result[field] = await getBlob(id, field);
-        } catch {
-          // Field may not have been stored yet
-        }
+        const content = await getBlob(id, field);
+        if (content !== undefined) result[field] = content;
       }
       return result as T;
     },

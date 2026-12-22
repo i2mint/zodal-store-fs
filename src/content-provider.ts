@@ -15,7 +15,8 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
-import { isNoSuchFile, notFound, unreachable } from './not-found.js';
+import { isNoSuchFile, notFound, unlinkAll } from './not-found.js';
+import { storeFolder } from './store-folder.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -88,35 +89,19 @@ export function createFsContentProvider<T extends Record<string, any>>(
   function metaPath(id: string): string {
     return join(basePath, `${assertSafeId(id, idPolicy)}.json`);
   }
-  /**
-   * Is the folder there? It is made at the first write or list, so until this provider has seen it,
-   * no folder is an empty store; after that, the store is out of reach.
-   */
-  let seen = false;
-  async function folderIsThere(): Promise<boolean> {
-    const wasSeen = seen; // another call may make the folder while this one waits
-    try {
-      await fs.access(basePath);
-      seen = true;
-      return true;
-    } catch (err) {
-      if (!isNoSuchFile(err)) throw err;
-      if (wasSeen) throw unreachable(basePath, err);
-      return false;
-    }
-  }
+  const folder = storeFolder(basePath);
 
   /** `NotFound` when item `id`'s file is not there; throws when the whole folder is gone. */
   async function itemError(err: unknown, id: string): Promise<unknown> {
     if (!isNoSuchFile(err)) return err;
-    await folderIsThere();
+    await folder.isThere();
     return notFound(id);
   }
 
   async function exists(id: string): Promise<boolean> {
     try {
       await fs.access(metaPath(id));
-      seen = true;
+      folder.saw();
       return true;
     } catch (err) {
       const why = await itemError(err, id);
@@ -133,17 +118,11 @@ export function createFsContentProvider<T extends Record<string, any>>(
     return { _tag: 'ContentRef', field, itemId: id };
   }
 
-  async function ensureDir(): Promise<void> {
-    if (await folderIsThere()) return;
-    await fs.mkdir(basePath, { recursive: true });
-    seen = true;
-  }
-
   async function readMeta(id: string): Promise<Record<string, any>> {
     let raw: string;
     try {
       raw = await fs.readFile(metaPath(id), 'utf-8');
-      seen = true;
+      folder.saw();
     } catch (err) {
       throw await itemError(err, id);
     }
@@ -151,23 +130,23 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function writeMeta(id: string, meta: Record<string, any>): Promise<void> {
-    await ensureDir();
+    await folder.ensure();
     await fs.writeFile(metaPath(id), JSON.stringify(meta, null, 2));
   }
 
   async function readContent(id: string, field: string): Promise<Buffer> {
     try {
       const content = await fs.readFile(contentPath(id, field));
-      seen = true;
+      folder.saw();
       return content;
     } catch (err) {
-      if (isNoSuchFile(err)) await folderIsThere(); // throws when it is gone
+      if (isNoSuchFile(err)) await folder.isThere(); // throws when it is gone
       throw err;
     }
   }
 
   async function writeContent(id: string, field: string, content: unknown): Promise<void> {
-    await ensureDir();
+    await folder.ensure();
     if (Buffer.isBuffer(content)) {
       await fs.writeFile(contentPath(id, field), content);
     } else if (content instanceof Uint8Array) {
@@ -180,9 +159,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function deleteContentFiles(id: string): Promise<void> {
-    for (const field of contentFields) {
-      try { await fs.unlink(contentPath(id, field)); } catch { /* may not exist */ }
-    }
+    await unlinkAll(contentFields.map((field) => contentPath(id, field)));
   }
 
   function splitFields(data: Record<string, any>): { meta: Record<string, any>; content: Record<string, any> } {
@@ -206,15 +183,23 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function listAllMeta(): Promise<Record<string, any>[]> {
-    await ensureDir();
-    const files = await fs.readdir(basePath);
+    await folder.ensure();
+    const entries = await fs.readdir(basePath, { withFileTypes: true });
     const items: Record<string, any>[] = [];
-    for (const file of files) {
-      if (file.endsWith('.json')) {
+    for (const entry of entries) {
+      const file = entry.name;
+      if (file.endsWith('.json') && !entry.isDirectory()) {
+        let raw: string;
         try {
-          const raw = await fs.readFile(join(basePath, file), 'utf-8');
+          raw = await fs.readFile(join(basePath, file), 'utf-8');
+        } catch (err) {
+          if (!isNoSuchFile(err)) throw err; // left out, it would read as "no such item"
+          await folder.isThere(); // throws when the whole folder is gone
+          continue; // a link to nothing, or a file removed since the listing
+        }
+        try {
           items.push(JSON.parse(raw));
-        } catch { /* skip */ }
+        } catch { /* not JSON, so not an item of this store */ }
       }
     }
     return items;
@@ -290,8 +275,8 @@ export function createFsContentProvider<T extends Record<string, any>>(
     async delete(id: string): Promise<void> {
       try {
         await fs.access(metaPath(id)); // no item (nor a link to nothing): leave everything as it is
-        seen = true;
-        await deleteContentFiles(id);
+        folder.saw();
+        await deleteContentFiles(id); // first: when it fails the item stays, and can be deleted again
         await fs.unlink(metaPath(id));
       } catch (err) {
         throw await itemError(err, id);
