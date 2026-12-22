@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, exists
 import { join } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
+import { isNoSuchFile, notFound } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -104,10 +105,15 @@ export function createFsProvider<T extends Record<string, any>>(
       return;
     }
     // directory mode
-    const filePath = itemPath(id);
-    if (existsSync(filePath)) {
-      unlinkSync(filePath);
-    }
+    unlinkSync(itemPath(id));
+  }
+
+  /**
+   * Why a call on item `id`'s file failed: `NotFound` when the file is not there. The folder is made
+   * with the provider, so without it the store is out of reach (an unmounted share), not empty.
+   */
+  function itemError(err: unknown, id: string): unknown {
+    return isNoSuchFile(err) && existsSync(storagePath) ? notFound(id) : err;
   }
 
   function getItemId(item: T): string {
@@ -124,12 +130,17 @@ export function createFsProvider<T extends Record<string, any>>(
   async function getOneItem(id: string): Promise<T> {
     if (mode === 'directory') {
       const filePath = itemPath(id);
-      if (!existsSync(filePath)) throw new Error(`Item not found: ${id}`);
-      return JSON.parse(readFileSync(filePath, 'utf-8'));
+      let raw: string;
+      try {
+        raw = readFileSync(filePath, 'utf-8');
+      } catch (err) {
+        throw itemError(err, id);
+      }
+      return JSON.parse(raw);
     }
     const items = readAllItems();
     const item = items.find(i => getItemId(i) === id);
-    if (!item) throw new Error(`Item not found: ${id}`);
+    if (!item) throw notFound(id);
     return { ...item };
   }
 
@@ -178,23 +189,21 @@ export function createFsProvider<T extends Record<string, any>>(
           const item = { ...existing, ...data, [idField]: (existing as any)[idField] };
           writeItem(item);
           updated.push({ ...item });
-        } catch {
-          // skip missing items
+        } catch (err) {
+          // Ids with no item are skipped; an item that cannot be read or written is an error.
+          if ((err as Error).name !== 'NotFound') throw err;
         }
       }
       return updated;
     },
 
     async delete(id: string): Promise<void> {
-      // Verify exists
-      if (mode === 'directory') {
-        const filePath = itemPath(id);
-        if (!existsSync(filePath)) throw new Error(`Item not found: ${id}`);
-      } else {
-        const items = readAllItems();
-        if (!items.find(i => getItemId(i) === id)) throw new Error(`Item not found: ${id}`);
+      if (mode === 'file' && !exists(id)) throw notFound(id);
+      try {
+        removeItem(id);
+      } catch (err) {
+        throw itemError(err, id);
       }
-      removeItem(id);
     },
 
     async deleteMany(ids: string[]): Promise<void> {
@@ -208,7 +217,11 @@ export function createFsProvider<T extends Record<string, any>>(
       }
       assertSafeIds(ids, idPolicy);
       for (const id of ids) {
-        removeItem(id);
+        try {
+          removeItem(id);
+        } catch (err) {
+          if (!isNoSuchFile(err)) throw err;
+        }
       }
     },
 

@@ -15,6 +15,7 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
+import { isNoSuchFile, notFound } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -110,7 +111,12 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function readMeta(id: string): Promise<Record<string, any>> {
-    const raw = await fs.readFile(metaPath(id), 'utf-8');
+    let raw: string;
+    try {
+      raw = await fs.readFile(metaPath(id), 'utf-8');
+    } catch (err) {
+      throw isNoSuchFile(err) ? notFound(id) : err;
+    }
     return JSON.parse(raw);
   }
 
@@ -247,7 +253,11 @@ export function createFsContentProvider<T extends Record<string, any>>(
     async delete(id: string): Promise<void> {
       assertSafeId(id, idPolicy); // before the best-effort content unlinks, which swallow errors
       await deleteContentFiles(id);
-      await fs.unlink(metaPath(id));
+      try {
+        await fs.unlink(metaPath(id));
+      } catch (err) {
+        throw isNoSuchFile(err) ? notFound(id) : err;
+      }
     },
 
     async deleteMany(ids: string[]): Promise<void> {
