@@ -135,6 +135,46 @@ describe('a missing item rejects with NotFound', () => {
     await expect(p.create({ id: '2', name: 'b' })).rejects.toThrow(/folder is gone/);
   });
 
+  it.skipIf(process.platform === 'win32')('a store file linked through another linked folder and its parent leads to the real folder', async () => {
+    mkdirSync(join(dir, 'g', 'phys'), { recursive: true });
+    symlinkSync(join('g', 'phys'), join(dir, 'alias'));
+    symlinkSync('alias/../data.json', join(dir, 'rel.json')); // g/data.json, not data.json here
+    symlinkSync(`${dir}/alias/../data.json`, join(dir, 'abs.json'));
+    writeFileSync(join(dir, 'g', 'data.json'), '[{"id":"1","name":"a"}]');
+    const stores = ['rel.json', 'abs.json'].map((name) => createFsProvider<Row>({ path: join(dir, name), mode: 'file' }));
+    for (const p of stores) expect((await p.getOne('1')).name).toBe('a');
+    renameSync(join(dir, 'g'), join(dir, 'moved'));
+    for (const p of stores) {
+      await expect(p.getList({})).rejects.toThrow(/folder is gone/);
+      await expect(p.create({ id: '2', name: 'b' })).rejects.toThrow(/folder is gone/);
+    }
+    mkdirSync(join(dir, 'g', 'phys'), { recursive: true }); // the folder is back, the file is not
+    for (const p of stores) expect((await p.getList({})).total).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('content: a write through a link into a folder that is gone is a failed write, not a missing item', async () => {
+    const p = providers.content();
+    await p.create({ id: '1', name: 'a' });
+    symlinkSync(join(dir, 'gone', 'x.json'), join(dir, 's', '2.json'));
+    symlinkSync(join(dir, 'gone', 'x.bin'), join(dir, 's', '1.body.bin'));
+    for (const call of [() => p.create({ id: '2', name: 'b' }), () => p.update('1', { body: 'text' }), () => p.setContent!('1', 'body', 'text')]) {
+      const error = await call().then(() => undefined, (err) => err);
+      expect([error?.name, error.code, error.cause.code]).toEqual(['Error', undefined, 'ENOENT']);
+      expect(error.message).toMatch(/^Cannot write item/);
+    }
+  });
+
+  it('content: an id with no item gets no content, so a later item with that id starts without any', async () => {
+    const p = providers.content();
+    await expect(p.setContent!('1', 'body', 'stray')).rejects.toMatchObject({ name: 'NotFound', id: '1' });
+    await p.create({ id: '1', name: 'a' });
+    expect(existsSync(join(dir, 's', '1.body.bin'))).toBe(false);
+    await p.setContent!('1', 'body', 'text');
+    expect(String(await p.getContent!('1', 'body'))).toBe('text');
+    await p.delete('1');
+    expect(existsSync(join(dir, 's', '1.body.bin'))).toBe(false);
+  });
+
   it('an id too long for a file name has no item', async () => {
     const long = 'x'.repeat(300);
     for (const make of [providers.directory, providers.content]) {

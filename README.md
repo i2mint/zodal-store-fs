@@ -74,6 +74,8 @@ No option is a secret or a live object, so options can be saved and shared as th
 
 "There is no such file" is the only failure that means "no item" or "no content". Any other one (no permission, an I/O error, a folder that was there and is gone) rejects, so nothing that writes only what is absent can replace content it could not read. `createFsBlobProvider` reads every content field in `getOne`: one field that cannot be read rejects the call, for the other fields too, and so does `getContent` of `createBifurcatedProvider`, which goes through it. Its `getList` answers only whether it holds an id; any other filter is an error. `getList` of `createFsContentProvider` passes over a `.json` file that is not valid JSON. `delete` rejects as well when a content file cannot be deleted, after trying the others; `createFsContentProvider` then keeps the item, so the call can be repeated; its `deleteMany` stops there. Behind `createBifurcatedProvider` of `@zodal/store`, `delete` and `update` pass over a failure of the content provider: the item goes, or is updated, and the content file stays as it was.
 
+`setContent` of `createFsContentProvider` rejects with `NotFound` for an id with no item: create the item first.
+
 ## Capabilities
 
 | Capability | Supported |

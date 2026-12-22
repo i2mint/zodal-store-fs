@@ -15,7 +15,7 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
-import { isNoSuchFile, notFound, unlinkAll } from './not-found.js';
+import { isNoSuchFile, notFound, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
@@ -129,9 +129,18 @@ export function createFsContentProvider<T extends Record<string, any>>(
     return JSON.parse(raw);
   }
 
-  async function writeMeta(id: string, meta: Record<string, any>): Promise<void> {
+  /** Write one of item `id`'s files. */
+  async function writeItemFile(id: string, path: string, content: string | Uint8Array): Promise<void> {
     await folder.ensure();
-    await fs.writeFile(metaPath(id), JSON.stringify(meta, null, 2));
+    try {
+      await fs.writeFile(path, content);
+    } catch (err) {
+      throw writeError(err, id);
+    }
+  }
+
+  async function writeMeta(id: string, meta: Record<string, any>): Promise<void> {
+    await writeItemFile(id, metaPath(id), JSON.stringify(meta, null, 2));
   }
 
   async function readContent(id: string, field: string): Promise<Buffer> {
@@ -146,16 +155,8 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function writeContent(id: string, field: string, content: unknown): Promise<void> {
-    await folder.ensure();
-    if (Buffer.isBuffer(content)) {
-      await fs.writeFile(contentPath(id, field), content);
-    } else if (content instanceof Uint8Array) {
-      await fs.writeFile(contentPath(id, field), content);
-    } else if (typeof content === 'string') {
-      await fs.writeFile(contentPath(id, field), content, 'utf-8');
-    } else {
-      await fs.writeFile(contentPath(id, field), JSON.stringify(content));
-    }
+    const asIs = content instanceof Uint8Array || typeof content === 'string'; // a Buffer is a Uint8Array
+    await writeItemFile(id, contentPath(id, field), asIs ? content : JSON.stringify(content));
   }
 
   async function deleteContentFiles(id: string): Promise<void> {
@@ -310,6 +311,8 @@ export function createFsContentProvider<T extends Record<string, any>>(
 
     async setContent(id: string, field: string, content: unknown): Promise<ContentRef> {
       if (!contentSet.has(field)) throw new Error(`'${field}' is not a content field`);
+      // Content of no item would outlive `delete(id)`, which finds none, and go to a later item with this id.
+      if (!(await exists(id))) throw notFound(id);
       await writeContent(id, field, content);
       return toContentRef(id, field);
     },

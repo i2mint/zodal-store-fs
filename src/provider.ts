@@ -9,10 +9,10 @@
  */
 
 import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
-import { isNoSuchFile, notFound, unreachable } from './not-found.js';
+import { isNoSuchFile, notFound, unreachable, writeError } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -62,7 +62,10 @@ export function createFsProvider<T extends Record<string, any>>(
     if (mode === 'directory') return storagePath;
     let file = storagePath;
     while (existsSync(dirname(file)) && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      file = resolve(realpathSync(dirname(file)), readlinkSync(file));
+      const target = readlinkSync(file);
+      // Not `resolve` or `join`, nor the plain `realpathSync`: they drop `alias/..` as text, and when `alias`
+      // is itself a link, the system goes to the parent of the folder it leads to.
+      file = isAbsolute(target) ? target : `${realpathSync.native(dirname(file))}${sep}${target}`;
     }
     return dirname(file);
   }
@@ -131,9 +134,7 @@ export function createFsProvider<T extends Record<string, any>>(
     try {
       writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
     } catch (err) {
-      const why = reachError(err);
-      // A link into a folder that is not there, or a name too long: a failed write, not a missing item.
-      throw isNoSuchFile(why) ? new Error(`Cannot write item ${getItemId(item)}: ${(why as Error).message}`, { cause: why }) : why;
+      throw writeError(reachError(err), getItemId(item));
     }
   }
 
