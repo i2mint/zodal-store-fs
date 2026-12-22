@@ -8,8 +8,8 @@
  * All query operations are client-side.
  */
 
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
 import { isNoSuchFile, notFound, unreachable } from './not-found.js';
@@ -57,8 +57,19 @@ export function createFsProvider<T extends Record<string, any>>(
     }
   }
 
-  /** The folder that holds the store's file or files. */
-  const folder = mode === 'directory' ? storagePath : dirname(storagePath);
+  /** The folder that holds the store's file or files; for a file that is a link, the one its target is in. */
+  function folderOf(): string {
+    if (mode === 'directory') return storagePath;
+    const isLink = lstatSync(storagePath, { throwIfNoEntry: false })?.isSymbolicLink();
+    return dirname(isLink ? resolve(dirname(storagePath), readlinkSync(storagePath)) : storagePath);
+  }
+
+  /** The error of a filesystem call, unless the store's folder is gone: then every call says so. */
+  function reachError(err: unknown): unknown {
+    if (!isNoSuchFile(err)) return err;
+    const folder = folderOf();
+    return existsSync(folder) ? err : unreachable(folder, err);
+  }
 
   // --- Storage helpers ---
 
@@ -75,18 +86,22 @@ export function createFsProvider<T extends Record<string, any>>(
       } catch (err) {
         // A file that was removed is an empty store. One that cannot be read is not, nor is a corrupt
         // one: the next write would replace it.
-        if (!isNoSuchFile(err)) throw err;
-        if (!existsSync(folder)) throw unreachable(folder, err);
+        const why = reachError(err);
+        if (!isNoSuchFile(why)) throw why;
         return [];
       }
       return raw.trim() ? JSON.parse(raw) : [];
     }
     // directory mode
-    const files = readdirSync(storagePath).filter(f => f.endsWith('.json'));
-    return files.map(f => {
-      const raw = readFileSync(join(storagePath, f), 'utf-8');
-      return JSON.parse(raw) as T;
-    });
+    try {
+      const files = readdirSync(storagePath).filter(f => f.endsWith('.json'));
+      return files.map(f => {
+        const raw = readFileSync(join(storagePath, f), 'utf-8');
+        return JSON.parse(raw) as T;
+      });
+    } catch (err) {
+      throw reachError(err);
+    }
   }
 
   function writeItem(item: T): void {
@@ -103,7 +118,11 @@ export function createFsProvider<T extends Record<string, any>>(
       return;
     }
     // directory mode
-    writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
+    try {
+      writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
+    } catch (err) {
+      throw reachError(err);
+    }
   }
 
   function removeItem(id: string): void {
@@ -113,7 +132,9 @@ export function createFsProvider<T extends Record<string, any>>(
       return;
     }
     // directory mode
-    unlinkSync(itemPath(id));
+    const path = itemPath(id);
+    statSync(path); // a link to nothing is no item, and is left alone
+    unlinkSync(path);
   }
 
   /**
@@ -121,8 +142,8 @@ export function createFsProvider<T extends Record<string, any>>(
    * with the provider, so when it is gone the store is out of reach, not empty.
    */
   function itemError(err: unknown, id: string): unknown {
-    if (!isNoSuchFile(err)) return err;
-    return existsSync(folder) ? notFound(id) : unreachable(folder, err);
+    const why = reachError(err);
+    return isNoSuchFile(why) ? notFound(id) : why;
   }
 
   function getItemId(item: T): string {

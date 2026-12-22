@@ -89,18 +89,19 @@ export function createFsContentProvider<T extends Record<string, any>>(
     return join(basePath, `${assertSafeId(id, idPolicy)}.json`);
   }
   /**
-   * Is the folder there? It is made at the first write, so until this provider has seen it, no
-   * folder is an empty store; after that, the store is out of reach (an unmounted share).
+   * Is the folder there? It is made at the first write or list, so until this provider has seen it,
+   * no folder is an empty store; after that, the store is out of reach.
    */
   let seen = false;
   async function folderIsThere(): Promise<boolean> {
+    const wasSeen = seen; // another call may make the folder while this one waits
     try {
       await fs.access(basePath);
       seen = true;
       return true;
     } catch (err) {
       if (!isNoSuchFile(err)) throw err;
-      if (seen) throw unreachable(basePath, err);
+      if (wasSeen) throw unreachable(basePath, err);
       return false;
     }
   }
@@ -155,7 +156,14 @@ export function createFsContentProvider<T extends Record<string, any>>(
   }
 
   async function readContent(id: string, field: string): Promise<Buffer> {
-    return fs.readFile(contentPath(id, field));
+    try {
+      const content = await fs.readFile(contentPath(id, field));
+      seen = true;
+      return content;
+    } catch (err) {
+      if (isNoSuchFile(err)) await folderIsThere(); // throws when it is gone
+      throw err;
+    }
   }
 
   async function writeContent(id: string, field: string, content: unknown): Promise<void> {

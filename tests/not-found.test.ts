@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFsContentProvider, createFsProvider } from '../src/index.js';
@@ -30,19 +30,18 @@ describe('a missing item rejects with NotFound', () => {
     expect((await p.getList({})).total).toBe(0);
   });
 
-  it.each(['directory', 'file', 'content'] as const)('%s: when the folder is gone (an unmounted share) the store is out of reach, not empty', async (name) => {
+  it.each(['directory', 'file', 'content'] as const)('%s: when the folder is gone the store is out of reach, not empty', async (name) => {
     mkdirSync(join(dir, 'share'));
     const path = join(dir, 'share', name === 'file' ? 's.json' : 's');
     const p = name === 'content' ? createFsContentProvider<Row>({ path, contentFields: ['body'] } as any) : createFsProvider<Row>({ path, mode: name });
     await p.create({ id: '1', name: 'a' });
     renameSync(join(dir, 'share'), join(dir, 'moved'));
-    const calls = [() => p.getOne('1'), () => p.update('1', { name: 'b' }), () => p.updateMany(['1'], { name: 'b' }), () => p.delete('1'), () => p.deleteMany(['1'])];
+    const calls = [() => p.getList({}), () => p.create({ id: '1', name: 'new' }), () => p.create({ name: 'new' }), () => p.getOne('1'), () => p.update('1', { name: 'b' }), () => p.updateMany(['1'], { name: 'b' }), () => p.delete('1'), () => p.deleteMany(['1']), ...(p.upsert ? [() => p.upsert!({ id: '1', name: 'u' })] : []), ...(p.getContent ? [() => p.getContent!('1', 'body')] : [])];
     for (const call of calls) {
       const error = await call().then(() => undefined, (err) => err);
       expect(error?.message).toMatch(/folder is gone/);
       expect([error.name, error.code, error.cause.code]).toEqual(['Error', undefined, 'ENOENT']); // nothing reads it as "no such item"
     }
-    if (name !== 'directory') await expect(p.create({ id: '1', name: 'new' })).rejects.toThrow(/folder is gone/);
     renameSync(join(dir, 'moved'), join(dir, 'share'));
     expect((await p.getOne('1')).name).toBe('a');
   });
@@ -74,6 +73,42 @@ describe('a missing item rejects with NotFound', () => {
       }
       await p.delete('1');
     }
+  });
+
+  it('content: first calls made at once all succeed, though one of them makes the folder', async () => {
+    for (let n = 0; n < 150; n++) {
+      const p = createFsContentProvider<Row>({ path: join(dir, `store${n}`), contentFields: ['body'] } as any);
+      await Promise.all([p.getList({}), ...Array.from({ length: 10 }, (_, i) => p.create({ id: String(i), name: 'a' })), p.getList({})]);
+      expect((await p.getList({})).total).toBe(10);
+    }
+  });
+
+  it('content: reading content is having seen the folder', async () => {
+    const path = join(dir, 's');
+    await createFsContentProvider<Row>({ path, contentFields: ['body'] } as any).create({ id: '1', name: 'a', body: 'text' } as any);
+    const p = createFsContentProvider<Row>({ path, contentFields: ['body'] } as any);
+    await p.getContent!('1', 'body');
+    renameSync(path, join(dir, 'moved'));
+    await expect(p.create({ id: '1', name: 'new' })).rejects.toThrow(/folder is gone/);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('links: one to nothing is no item and is left alone; a store file whose target folder is gone is out of reach', async () => {
+    const p = providers.directory();
+    symlinkSync(join(dir, 'nothing'), join(dir, 's', '1.json'));
+    await expect(p.delete('1')).rejects.toMatchObject({ name: 'NotFound' });
+    await p.deleteMany(['1']);
+    expect(lstatSync(join(dir, 's', '1.json')).isSymbolicLink()).toBe(true);
+
+    mkdirSync(join(dir, 'real'));
+    writeFileSync(join(dir, 'real', 'data.json'), '[{"id":"1","name":"a"}]');
+    symlinkSync(join('real', 'data.json'), join(dir, 'link.json'));
+    const file = createFsProvider<Row>({ path: join(dir, 'link.json'), mode: 'file' });
+    expect((await file.getOne('1')).name).toBe('a');
+    renameSync(join(dir, 'real', 'data.json'), join(dir, 'kept.json'));
+    expect((await file.getList({})).total).toBe(0); // the file alone was removed
+    renameSync(join(dir, 'real'), join(dir, 'moved'));
+    await expect(file.getList({})).rejects.toThrow(/folder is gone/);
   });
 
   it('an id too long for a file name has no item', async () => {

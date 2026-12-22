@@ -10,7 +10,7 @@ export function notFound(id: string): Error & { id: string } {
 export const isNoSuchFile = (err: unknown): boolean => ['ENOENT', 'ENAMETOOLONG'].includes(String((err as { code?: unknown } | null)?.code));
 
 /**
- * The store's folder is gone (an unmounted share, a renamed folder): out of reach, not empty. The
+ * The store's folder is gone (renamed, or below a share that was unmounted): out of reach, not empty. The
  * filesystem's error is the `cause`, not the error itself, whose `ENOENT` reads as "no such item".
  */
 export const unreachable = (path: string, cause?: unknown): Error => new Error(`The store's folder is gone: ${path}`, { cause });
