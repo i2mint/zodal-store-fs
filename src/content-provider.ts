@@ -288,9 +288,10 @@ export function createFsContentProvider<T extends Record<string, any>>(
     },
 
     async delete(id: string): Promise<void> {
-      assertSafeId(id, idPolicy); // before the best-effort content unlinks, which swallow errors
-      await deleteContentFiles(id);
       try {
+        await fs.access(metaPath(id)); // no item (nor a link to nothing): leave everything as it is
+        seen = true;
+        await deleteContentFiles(id);
         await fs.unlink(metaPath(id));
       } catch (err) {
         throw await itemError(err, id);

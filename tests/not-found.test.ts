@@ -98,7 +98,15 @@ describe('a missing item rejects with NotFound', () => {
     symlinkSync(join(dir, 'nothing'), join(dir, 's', '1.json'));
     await expect(p.delete('1')).rejects.toMatchObject({ name: 'NotFound' });
     await p.deleteMany(['1']);
+    expect((await p.getList({})).total).toBe(0);
     expect(lstatSync(join(dir, 's', '1.json')).isSymbolicLink()).toBe(true);
+    const content = providers.content();
+    writeFileSync(join(dir, 's', '1.body.bin'), 'kept');
+    await expect(content.delete('1')).rejects.toMatchObject({ name: 'NotFound' });
+    expect(readFileSync(join(dir, 's', '1.body.bin'), 'utf-8')).toBe('kept');
+    symlinkSync(join(dir, 'gone', 'x.json'), join(dir, 's', '2.json'));
+    const write = await p.create({ id: '2', name: 'a' }).then(() => undefined, (e) => e);
+    expect([write.name, write.code, write.cause.code]).toEqual(['Error', undefined, 'ENOENT']);
 
     mkdirSync(join(dir, 'real'));
     writeFileSync(join(dir, 'real', 'data.json'), '[{"id":"1","name":"a"}]');
@@ -109,6 +117,22 @@ describe('a missing item rejects with NotFound', () => {
     expect((await file.getList({})).total).toBe(0); // the file alone was removed
     renameSync(join(dir, 'real'), join(dir, 'moved'));
     await expect(file.getList({})).rejects.toThrow(/folder is gone/);
+  });
+
+  it.skipIf(process.platform === 'win32')('links to links, and a link read through a linked folder, lead to the real folder', async () => {
+    mkdirSync(join(dir, 'g', 'x', 'phys'), { recursive: true });
+    mkdirSync(join(dir, 'g', 'x', 'real'));
+    symlinkSync(join('g', 'x', 'phys'), join(dir, 'alias'));
+    symlinkSync(join('..', 'real', 'data.json'), join(dir, 'g', 'x', 'phys', 'two.json'));
+    symlinkSync('two.json', join(dir, 'g', 'x', 'phys', 'one.json'));
+    writeFileSync(join(dir, 'g', 'x', 'real', 'data.json'), '[]');
+    const p = createFsProvider<Row>({ path: join(dir, 'alias', 'one.json'), mode: 'file' });
+    renameSync(join(dir, 'g', 'x', 'real', 'data.json'), join(dir, 'kept.json'));
+    expect((await p.getList({})).total).toBe(0);
+    await p.create({ id: '1', name: 'a' });
+    renameSync(join(dir, 'g', 'x', 'real'), join(dir, 'moved'));
+    await expect(p.getList({})).rejects.toThrow(/folder is gone/);
+    await expect(p.create({ id: '2', name: 'b' })).rejects.toThrow(/folder is gone/);
   });
 
   it('an id too long for a file name has no item', async () => {

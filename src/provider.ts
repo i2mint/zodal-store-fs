@@ -8,7 +8,7 @@
  * All query operations are client-side.
  */
 
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
@@ -60,8 +60,11 @@ export function createFsProvider<T extends Record<string, any>>(
   /** The folder that holds the store's file or files; for a file that is a link, the one its target is in. */
   function folderOf(): string {
     if (mode === 'directory') return storagePath;
-    const isLink = lstatSync(storagePath, { throwIfNoEntry: false })?.isSymbolicLink();
-    return dirname(isLink ? resolve(dirname(storagePath), readlinkSync(storagePath)) : storagePath);
+    let file = storagePath;
+    while (existsSync(dirname(file)) && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      file = resolve(realpathSync(dirname(file)), readlinkSync(file));
+    }
+    return dirname(file);
   }
 
   /** The error of a filesystem call, unless the store's folder is gone: then every call says so. */
@@ -95,9 +98,16 @@ export function createFsProvider<T extends Record<string, any>>(
     // directory mode
     try {
       const files = readdirSync(storagePath).filter(f => f.endsWith('.json'));
-      return files.map(f => {
-        const raw = readFileSync(join(storagePath, f), 'utf-8');
-        return JSON.parse(raw) as T;
+      return files.flatMap(f => {
+        let raw: string;
+        try {
+          raw = readFileSync(join(storagePath, f), 'utf-8');
+        } catch (err) {
+          // A link to nothing, or a file removed since the listing: no item.
+          if (isNoSuchFile(err) && existsSync(storagePath)) return [];
+          throw err;
+        }
+        return [JSON.parse(raw) as T];
       });
     } catch (err) {
       throw reachError(err);
@@ -121,7 +131,9 @@ export function createFsProvider<T extends Record<string, any>>(
     try {
       writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
     } catch (err) {
-      throw reachError(err);
+      const why = reachError(err);
+      // A link into a folder that is not there, or a name too long: a failed write, not a missing item.
+      throw isNoSuchFile(why) ? new Error(`Cannot write item ${getItemId(item)}: ${(why as Error).message}`, { cause: why }) : why;
     }
   }
 
