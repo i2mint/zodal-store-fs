@@ -8,10 +8,11 @@
  * All query operations are client-side.
  */
 
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
+import { isNoSuchFile, notFound, unreachable } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
 
@@ -56,6 +57,23 @@ export function createFsProvider<T extends Record<string, any>>(
     }
   }
 
+  /** The folder that holds the store's file or files; for a file that is a link, the one its target is in. */
+  function folderOf(): string {
+    if (mode === 'directory') return storagePath;
+    let file = storagePath;
+    while (existsSync(dirname(file)) && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      file = resolve(realpathSync(dirname(file)), readlinkSync(file));
+    }
+    return dirname(file);
+  }
+
+  /** The error of a filesystem call, unless the store's folder is gone: then every call says so. */
+  function reachError(err: unknown): unknown {
+    if (!isNoSuchFile(err)) return err;
+    const folder = folderOf();
+    return existsSync(folder) ? err : unreachable(folder, err);
+  }
+
   // --- Storage helpers ---
 
   /** Directory mode: the file holding item `id`. Throws on an id that could escape the store. */
@@ -65,19 +83,35 @@ export function createFsProvider<T extends Record<string, any>>(
 
   function readAllItems(): T[] {
     if (mode === 'file') {
+      let raw: string;
       try {
-        const raw = readFileSync(storagePath, 'utf-8');
-        return JSON.parse(raw);
-      } catch {
+        raw = readFileSync(storagePath, 'utf-8');
+      } catch (err) {
+        // A file that was removed is an empty store. One that cannot be read is not, nor is a corrupt
+        // one: the next write would replace it.
+        const why = reachError(err);
+        if (!isNoSuchFile(why)) throw why;
         return [];
       }
+      return raw.trim() ? JSON.parse(raw) : [];
     }
     // directory mode
-    const files = readdirSync(storagePath).filter(f => f.endsWith('.json'));
-    return files.map(f => {
-      const raw = readFileSync(join(storagePath, f), 'utf-8');
-      return JSON.parse(raw) as T;
-    });
+    try {
+      const files = readdirSync(storagePath).filter(f => f.endsWith('.json'));
+      return files.flatMap(f => {
+        let raw: string;
+        try {
+          raw = readFileSync(join(storagePath, f), 'utf-8');
+        } catch (err) {
+          // A link to nothing, or a file removed since the listing: no item.
+          if (isNoSuchFile(err) && existsSync(storagePath)) return [];
+          throw err;
+        }
+        return [JSON.parse(raw) as T];
+      });
+    } catch (err) {
+      throw reachError(err);
+    }
   }
 
   function writeItem(item: T): void {
@@ -94,7 +128,13 @@ export function createFsProvider<T extends Record<string, any>>(
       return;
     }
     // directory mode
-    writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
+    try {
+      writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
+    } catch (err) {
+      const why = reachError(err);
+      // A link into a folder that is not there, or a name too long: a failed write, not a missing item.
+      throw isNoSuchFile(why) ? new Error(`Cannot write item ${getItemId(item)}: ${(why as Error).message}`, { cause: why }) : why;
+    }
   }
 
   function removeItem(id: string): void {
@@ -104,10 +144,18 @@ export function createFsProvider<T extends Record<string, any>>(
       return;
     }
     // directory mode
-    const filePath = itemPath(id);
-    if (existsSync(filePath)) {
-      unlinkSync(filePath);
-    }
+    const path = itemPath(id);
+    statSync(path); // a link to nothing is no item, and is left alone
+    unlinkSync(path);
+  }
+
+  /**
+   * Why a call on item `id`'s file failed: `NotFound` when the file is not there. The folder is made
+   * with the provider, so when it is gone the store is out of reach, not empty.
+   */
+  function itemError(err: unknown, id: string): unknown {
+    const why = reachError(err);
+    return isNoSuchFile(why) ? notFound(id) : why;
   }
 
   function getItemId(item: T): string {
@@ -124,12 +172,17 @@ export function createFsProvider<T extends Record<string, any>>(
   async function getOneItem(id: string): Promise<T> {
     if (mode === 'directory') {
       const filePath = itemPath(id);
-      if (!existsSync(filePath)) throw new Error(`Item not found: ${id}`);
-      return JSON.parse(readFileSync(filePath, 'utf-8'));
+      let raw: string;
+      try {
+        raw = readFileSync(filePath, 'utf-8');
+      } catch (err) {
+        throw itemError(err, id);
+      }
+      return JSON.parse(raw);
     }
     const items = readAllItems();
     const item = items.find(i => getItemId(i) === id);
-    if (!item) throw new Error(`Item not found: ${id}`);
+    if (!item) throw notFound(id);
     return { ...item };
   }
 
@@ -178,23 +231,21 @@ export function createFsProvider<T extends Record<string, any>>(
           const item = { ...existing, ...data, [idField]: (existing as any)[idField] };
           writeItem(item);
           updated.push({ ...item });
-        } catch {
-          // skip missing items
+        } catch (err) {
+          // Ids with no item are skipped; an item that cannot be read or written is an error.
+          if ((err as Error).name !== 'NotFound') throw err;
         }
       }
       return updated;
     },
 
     async delete(id: string): Promise<void> {
-      // Verify exists
-      if (mode === 'directory') {
-        const filePath = itemPath(id);
-        if (!existsSync(filePath)) throw new Error(`Item not found: ${id}`);
-      } else {
-        const items = readAllItems();
-        if (!items.find(i => getItemId(i) === id)) throw new Error(`Item not found: ${id}`);
+      if (mode === 'file' && !exists(id)) throw notFound(id);
+      try {
+        removeItem(id);
+      } catch (err) {
+        throw itemError(err, id);
       }
-      removeItem(id);
     },
 
     async deleteMany(ids: string[]): Promise<void> {
@@ -208,7 +259,12 @@ export function createFsProvider<T extends Record<string, any>>(
       }
       assertSafeIds(ids, idPolicy);
       for (const id of ids) {
-        removeItem(id);
+        try {
+          removeItem(id);
+        } catch (err) {
+          const why = itemError(err, id);
+          if ((why as Error).name !== 'NotFound') throw why;
+        }
       }
     },
 
