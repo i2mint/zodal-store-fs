@@ -70,6 +70,10 @@ const provider = await createFromDescriptor(descriptor, { path: './data/projects
 
 No option is a secret or a live object, so options can be saved and shared as they are. `contentDescriptor` (metadata + content files) is marked `composite`; for a cross-backend split, give `blobDescriptor` to `bifurcatedDescriptor` from `@zodal/store/descriptor`.
 
+## When a file cannot be read
+
+"There is no such file" is the only failure that means "no item" or "no content". Any other one (no permission, an I/O error, a folder that was there and is gone) rejects, so nothing that writes only what is absent can replace content it could not read. `createFsBlobProvider` reads every content field in `getOne`: one field that cannot be read rejects the call, for the other fields too. `delete` rejects as well when a content file cannot be deleted, after trying the others; `createFsContentProvider` then keeps the item, so the call can be repeated.
+
 ## Capabilities
 
 | Capability | Supported |
