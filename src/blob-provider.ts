@@ -71,11 +71,19 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     return join(blobDir(id), `${field}.${extension}`);
   }
 
+  async function makeBlobDir(id: string): Promise<void> {
+    try {
+      await fs.mkdir(blobDir(id)); // not `recursive`, which would make a store that has just gone again, empty
+    } catch (err) {
+      if ((err as { code?: unknown }).code !== 'EEXIST') throw err;
+    }
+  }
+
   async function putBlob(id: string, field: string, content: unknown): Promise<void> {
     const path = blobPath(id, field);
     await folder.ensure();
     try {
-      await fs.mkdir(blobDir(id), { recursive: true });
+      await makeBlobDir(id);
       if (Buffer.isBuffer(content) || content instanceof Uint8Array) {
         await fs.writeFile(path, content);
       } else if (typeof content === 'string') {
@@ -104,10 +112,17 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     }
   }
 
-  /** The id a list call filters on, when that is all it filters on. */
+  /**
+   * The id a list call asks about, or `undefined` for a call without a filter. The bifurcated provider of
+   * @zodal/store 0.2 asks "do you hold this id?" when `getOne` fails, and takes a total of 0 for "no
+   * content", which `ifAbsent` then replaces. So a filter that cannot be answered here (another `idField`
+   * than this provider's, for one) is an error, never a 0.
+   */
   function askedId(params?: GetListParams): string | undefined {
     const filter = params?.filter as { field?: unknown; operator?: unknown; value?: unknown } | undefined;
-    return filter?.field === idField && filter.operator === 'eq' ? String(filter.value) : undefined;
+    if (filter == null) return undefined;
+    if (filter.field === idField && filter.operator === 'eq') return String(filter.value);
+    throw new Error(`createFsBlobProvider.getList answers no filter but { field: '${idField}', operator: 'eq' }: it holds content only`);
   }
 
   /** Is there anything (a link included) where item `id`'s blobs go? */
@@ -133,10 +148,9 @@ export function createFsBlobProvider<T extends Record<string, any>>(
 
   return {
     async getList(params?: GetListParams): Promise<GetListResult<T>> {
-      // Content-only provider: the metadata provider handles listing. The one question answered is
-      // "do you hold this id?": the bifurcated provider of @zodal/store 0.2 asks it when `getOne`
-      // fails, and takes a total of 0 for "no content", which `ifAbsent` then replaces.
+      // Content-only provider: the metadata provider handles listing. This one says only whether it holds an id.
       const id = askedId(params);
+      if (id === undefined) await folder.isThere(); // throws when the whole folder is gone
       if (id === undefined || !(await holds(id))) return { data: [], total: 0 };
       return { data: [{ [idField]: id } as T], total: 1 };
     },

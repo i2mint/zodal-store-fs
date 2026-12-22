@@ -35,7 +35,12 @@ export function storeFolder(path: string): StoreFolder {
     },
     async ensure() {
       if (await folder.isThere()) return;
-      await fs.mkdir(path, { recursive: true });
+      try {
+        await fs.mkdir(path, { recursive: true });
+      } catch (err) {
+        // A link to nothing, a drive that is not there, a name too long: not a missing item.
+        throw isNoSuchFile(err) ? new Error(`Cannot make the store's folder: ${path}`, { cause: err }) : err;
+      }
       seen = true;
     },
   };

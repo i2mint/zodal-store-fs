@@ -60,7 +60,43 @@ describe('a file that cannot be read or deleted is not a missing one', () => {
     await p.create({ id: '1', thumb: 'small' });
     expect([await held('1'), await held('2')]).toEqual([1, 0]);
     expect((await p.getList({})).total).toBe(0);
-    expect((await p.getList({ filter: { field: 'name', operator: 'eq', value: '1' } })).total).toBe(0);
+    await expect(p.getList({ filter: { field: 'name', operator: 'eq', value: '1' } })).rejects.toThrow(/no filter but/);
+  });
+
+  it.skipIf(noPermissionBits)('blob: nor is it replaced when the bifurcated provider has another idField', async () => {
+    const both = createBifurcatedProvider<any>({
+      metadataProvider: createInMemoryProvider([{ slug: 'a' }], { idField: 'slug' } as any) as any,
+      contentProvider: blobs() as any,
+      contentFields: ['body'],
+      idField: 'slug',
+    });
+    await both.setContent!('a', 'body', 'precious');
+    const file = join(store, 'a', 'body.bin');
+    chmodSync(file, 0o200);
+    await expect(both.setContent!('a', 'body', 'new', { ifAbsent: true })).rejects.toMatchObject({ code: 'EACCES' });
+    chmodSync(file, 0o600);
+    expect(readFileSync(file, 'utf-8')).toBe('precious');
+  });
+
+  it('blob: a folder that goes while writes are under way is not made again', async () => {
+    for (let n = 0; n < 40; n++) {
+      const path = join(dir, `store${n}`);
+      const p = createFsBlobProvider<Doc>({ path, contentFields: ['body'] });
+      await p.create({ id: '1', body: 'text' });
+      const writes = Array.from({ length: 8 }, (_, i) => failure(p.update(`w${i}`, { body: 'new' })));
+      renameSync(path, join(dir, `moved${n}`));
+      await Promise.all(writes);
+      expect(existsSync(path)).toBe(false);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('a folder that cannot be made does not read as a missing item', async () => {
+    symlinkSync(join(dir, 'gone', 'store'), store);
+    const content = createFsContentProvider<Doc>({ path: store, contentFields: ['body'] });
+    for (const call of [() => blobs().update('1', { body: 'new' }), () => content.create({ id: '1', name: 'a' })]) {
+      const error = await failure(call());
+      expect([error?.name, error.code, error.cause.code]).toEqual(['Error', undefined, 'ENOENT']);
+    }
   });
 
   it('blob: when the folder is gone the store is out of reach, and is not made again', async () => {
@@ -70,7 +106,7 @@ describe('a file that cannot be read or deleted is not a missing one', () => {
     await reader.getOne('1');
     renameSync(store, join(dir, 'moved'));
     for (const q of [p, reader]) {
-      for (const call of [() => q.getOne('1'), () => q.create({ id: '1', body: 'new' }), () => q.update('1', { body: 'new' }), () => q.delete('1'), () => q.deleteMany(['1'])]) {
+      for (const call of [() => q.getOne('1'), () => q.create({ id: '1', body: 'new' }), () => q.update('1', { body: 'new' }), () => q.delete('1'), () => q.deleteMany(['1']), () => q.getList({})]) {
         const error = await failure(call());
         expect(error?.message).toMatch(/folder is gone/);
         expect([error.name, error.code]).toEqual(['Error', undefined]);
