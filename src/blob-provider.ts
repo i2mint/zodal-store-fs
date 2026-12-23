@@ -31,6 +31,7 @@ import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
+import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
 
@@ -77,6 +78,12 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     } catch (err) {
       if ((err as { code?: unknown }).code !== 'EEXIST') throw err;
     }
+  }
+
+  /** The content fields among `data` to store (`id`: none for a new item). Throws for a reference to other content. */
+  function blobsOf(data: Record<string, any>, id?: string): [field: string, value: unknown][] {
+    const given = Object.entries(data).filter(([key, value]) => contentSet.has(key) && value !== undefined);
+    return Object.entries(contentToWrite(Object.fromEntries(given), id));
   }
 
   async function putBlob(id: string, field: string, content: unknown): Promise<void> {
@@ -171,25 +178,18 @@ export function createFsBlobProvider<T extends Record<string, any>>(
         throw new Error(`createFsBlobProvider.create needs data.${idField}: blobs are stored under the item's id`);
       }
       const id = String((data as any)[idField]);
-      for (const [key, value] of Object.entries(data as Record<string, any>)) {
-        if (contentSet.has(key) && value !== undefined) {
-          await putBlob(id, key, value);
-        }
-      }
+      for (const [field, value] of blobsOf(data)) await putBlob(id, field, value);
       return { [idField]: id } as T;
     },
 
     async update(id: string, data: Partial<T>): Promise<T> {
-      for (const [key, value] of Object.entries(data as Record<string, any>)) {
-        if (contentSet.has(key) && value !== undefined) {
-          await putBlob(id, key, value);
-        }
-      }
+      for (const [field, value] of blobsOf(data, id)) await putBlob(id, field, value);
       return { [idField]: id } as T;
     },
 
     async updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
       assertSafeIds(ids, idPolicy);
+      for (const id of ids) blobsOf(data, id); // before any is written
       return Promise.all(ids.map(id => this.update(id, data)));
     },
 

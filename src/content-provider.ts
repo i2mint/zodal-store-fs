@@ -15,6 +15,8 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
+import { isContentRef } from '@zodal/core';
+import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, notFound, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
@@ -224,6 +226,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
     },
 
     async create(data: Partial<T>): Promise<T> {
+      const content = contentToWrite(splitFields(data as Record<string, any>).content);
       const given = (data as any)[idField];
       if (given != null && (await exists(String(given)))) {
         throw new Error(`Item already exists: ${given}`);
@@ -231,7 +234,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
       let id = given != null ? String(given) : String(nextId++);
       while (given == null && (await exists(id))) id = String(nextId++);
       const withId = { ...data, [idField]: id };
-      const { meta, content } = splitFields(withId as Record<string, any>);
+      const { meta } = splitFields(withId as Record<string, any>);
 
       await writeMeta(id, meta);
       for (const [field, value] of Object.entries(content)) {
@@ -243,7 +246,8 @@ export function createFsContentProvider<T extends Record<string, any>>(
 
     async update(id: string, data: Partial<T>): Promise<T> {
       assertIdUnchanged(id, data, idField);
-      const { meta, content } = splitFields(data as Record<string, any>);
+      const { meta, content: given } = splitFields(data as Record<string, any>);
+      const content = contentToWrite(given, id);
 
       let result: Record<string, any>;
       if (Object.keys(meta).length > 0) {
@@ -266,6 +270,11 @@ export function createFsContentProvider<T extends Record<string, any>>(
       // no item (the DataProvider contract).
       assertSafeIds(ids, idPolicy);
       for (const id of ids) assertIdUnchanged(id, data, idField);
+      // Before any is written too: a reference that belongs to one of the items is refused for the others.
+      const { content } = splitFields(data as Record<string, any>);
+      if (Object.values(content).some(isContentRef)) {
+        for (const id of ids) if (await exists(id)) contentToWrite(content, id);
+      }
       const updated: T[] = [];
       for (const id of ids) {
         if (await exists(id)) updated.push(await this.update(id, data));
@@ -313,7 +322,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
       if (!contentSet.has(field)) throw new Error(`'${field}' is not a content field`);
       // Content of no item would outlive `delete(id)`, which finds none, and go to a later item with this id.
       if (!(await exists(id))) throw notFound(id);
-      await writeContent(id, field, content);
+      for (const value of Object.values(contentToWrite({ [field]: content }, id))) await writeContent(id, field, value);
       return toContentRef(id, field);
     },
   } as DataProvider<T>;

@@ -9,6 +9,7 @@ Filesystem DataProvider adapter for zodal. Implements `DataProvider<T>` from `@z
 - All query operations (sort, filter, search, pagination) are client-side
 - Client-side query through `applyQuery()` from `@zodal/store` (the content provider passes `compareBinary` to keep code-unit string order)
 - `create` with an existing id rejects; `upsert` overwrites
+- Every write of content goes through `contentToWrite` (`src/content-refs.ts`), before anything is written: an item's own `ContentRef` is left out, any other is refused. It is a copy of the function `@zodal/store` has from 0.3 on; replace it when 0.2 is no longer accepted
 - `src/descriptor.ts` exports a provider descriptor per factory (`descriptor` = `fs`, `contentDescriptor` = `fsContent`, `blobDescriptor` = `fsBlob`), built with `defineProviderDescriptor` from `@zodal/store/descriptor`. Keep each options schema in step with its factory's options (validation strips undeclared keys); `create` imports the provider module lazily
 
 ## Key Skill
