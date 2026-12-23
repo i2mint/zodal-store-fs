@@ -15,6 +15,7 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
+import { isContentRef } from '@zodal/core';
 import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, notFound, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
@@ -269,9 +270,11 @@ export function createFsContentProvider<T extends Record<string, any>>(
       // no item (the DataProvider contract).
       assertSafeIds(ids, idPolicy);
       for (const id of ids) assertIdUnchanged(id, data, idField);
-      // The same for a reference: one that belongs to one of the items is refused for the others.
+      // Before any is written too: a reference that belongs to one of the items is refused for the others.
       const { content } = splitFields(data as Record<string, any>);
-      for (const id of ids) contentToWrite(content, id);
+      if (Object.values(content).some(isContentRef)) {
+        for (const id of ids) if (await exists(id)) contentToWrite(content, id);
+      }
       const updated: T[] = [];
       for (const id of ids) {
         if (await exists(id)) updated.push(await this.update(id, data));

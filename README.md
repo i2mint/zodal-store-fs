@@ -72,7 +72,7 @@ No option is a secret or a live object, so options can be saved and shared as th
 
 ## Editing an item keeps its content
 
-`getOne` gives a content field as a `ContentRef`, so an item that is read, changed and written back carries references. In a write (`create`, `update`, `updateMany`, `setContent`), the item's own reference means "unchanged" and is left out; any other reference rejects before anything is written: read the content first, and write that. `createFsBlobProvider` follows the same rule. Up to 0.1, the JSON of the reference replaced the content file.
+`getOne` gives a content field as a `ContentRef`, so an item that is read, changed and written back carries references. In a write (`create`, `update`, `updateMany`, `setContent`), the item's own reference means "unchanged" and is left out; any other reference rejects before anything is written: read the content first, and write that. `createFsBlobProvider` follows the same rule. Earlier versions replaced the content file by the JSON of the reference.
 
 ## When a file cannot be read
 
