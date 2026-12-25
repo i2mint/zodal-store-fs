@@ -34,7 +34,7 @@ import type { IdPolicy } from './safe-id.js';
 import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
-import { inTurn, replaceFile } from './write-file.js';
+import { inTurn, leftoversIn, replaceFile } from './write-file.js';
 
 export interface FsBlobProviderOptions {
   /** Base directory for blob storage. */
@@ -88,8 +88,9 @@ export function createFsBlobProvider<T extends Record<string, any>>(
   }
 
   /** Write blobs to item `id`, once the writes and deletes asked for before are done: the last one asked for stays. */
-  function putBlobs(id: string, blobs: [field: string, value: unknown][]): Promise<void> {
-    return inTurn(blobDir(id), async () => {
+  async function putBlobs(id: string, blobs: [field: string, value: unknown][]): Promise<void> {
+    if (blobs.length === 0) return;
+    await inTurn(blobDir(id), async () => {
       for (const [field, value] of blobs) await putBlob(id, field, value);
     });
   }
@@ -157,6 +158,7 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     const paths = contentFields.map((field) => blobPath(id, field));
     await folder.isThere(); // throws when the whole folder is gone
     await unlinkAll(paths);
+    await unlinkAll(await leftoversIn(dir)); // a part of what was being written when the process stopped is content too
     // Try to remove the directory (will fail if not empty, which is fine: it holds no blob of this store)
     try { await fs.rmdir(dir); } catch { /* may have other files */ }
   }

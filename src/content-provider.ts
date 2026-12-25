@@ -55,6 +55,9 @@ export interface FsContentProviderOptions {
   ids?: IdPolicy;
 }
 
+/** The fields of `data`; throws when it is none (`{ ...null }` does not). */
+const copyOf = <T extends object>(data: T): T => Object.fromEntries(Object.entries(data)) as T;
+
 export function createFsContentProvider<T extends Record<string, any>>(
   options: FsContentProviderOptions,
 ): DataProvider<T> {
@@ -312,27 +315,27 @@ export function createFsContentProvider<T extends Record<string, any>>(
       return applyContentStrategy(meta) as T;
     },
 
-    // Each takes the arguments as they are now: the caller may change them before the call's turn comes.
-    create(data: Partial<T>): Promise<T> {
-      const given = { ...data };
+    // Each takes its arguments as they are now: the caller may change them before the call's turn comes.
+    async create(data: Partial<T>): Promise<T> {
+      const given = { ...data, [idField]: (data as any)[idField] }; // an id that a class computes is not copied by the spread
       return inTurn(basePath, () => createItem(given));
     },
 
-    update(id: string, data: Partial<T>): Promise<T> {
-      const given = { ...data };
+    async update(id: string, data: Partial<T>): Promise<T> {
+      const given = copyOf(data);
       return inTurn(basePath, () => updateItem(id, given));
     },
 
-    updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
-      const [all, given] = [[...ids], { ...data }];
+    async updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
+      const [all, given] = [[...ids], copyOf(data)];
       return inTurn(basePath, () => updateItems(all, given));
     },
 
-    delete(id: string): Promise<void> {
+    async delete(id: string): Promise<void> {
       return inTurn(basePath, () => deleteItem(id));
     },
 
-    deleteMany(ids: string[]): Promise<void> {
+    async deleteMany(ids: string[]): Promise<void> {
       const all = [...ids];
       return inTurn(basePath, () => deleteItems(all));
     },
@@ -353,7 +356,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
       return readContent(id, field);
     },
 
-    setContent(id: string, field: string, content: unknown): Promise<ContentRef> {
+    async setContent(id: string, field: string, content: unknown): Promise<ContentRef> {
       return inTurn(basePath, () => setItemContent(id, field, content));
     },
   } as DataProvider<T>;

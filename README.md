@@ -82,9 +82,14 @@ No option is a secret or a live object, so options can be saved and shared as th
 
 ## Writes
 
-A file of the store is replaced in one step: the new content goes to a file beside it (`.zodal-….tmp`), which then takes its place. So a reader never sees a file that is half written, and a write that fails or is cut short (a full disk, a stopped process) leaves the old file as it was. The file keeps its permissions and its owner, and a link stays a link. A stopped process can leave a `.zodal-….tmp` file behind, which no provider reads; delete it when nothing writes to the store. Where a second file cannot be made, or cannot take the place of the first (a folder without write permission, a file mounted by itself into a container), the file is written in place, without that protection.
+A file of the store is replaced in one step: the new content goes to a file beside it (`.zodal-….tmp`), which then takes its place. So a reader never sees a file that is half written, and a write that fails or is cut short (a full disk, a stopped process) leaves the old file as it was.
 
-Calls made at once, without waiting for each other, do not undo each other: writes to one store go one after the other in the order of the calls, also from several providers for the same folder (`createFsBlobProvider`: per item). This holds within one process. With several processes no file is ever broken, but the last write wins: two that change the same item, or the same file in file mode, can lose one of the changes.
+- The file keeps its permission bits and its owner, and a link stays a link. An access control list, extended attributes and the creation date are not kept, and a second hard link keeps the old content. To follow changes, watch the folder, not the file.
+- Where a second file cannot be made, or cannot take the place of the first (a folder without write permission, a file mounted by itself into a container), the file is written in place, without that protection.
+- The step needs room for both files: on a full disk, file mode cannot delete an item either.
+- A stopped process can leave a `.zodal-….tmp` file with what it was writing. No provider reads it; delete it when nothing writes to the store. `createFsBlobProvider` deletes those of an item with the item.
+
+Calls made at once, without waiting for each other, do not undo each other: writes go one after the other in the order of the calls, also from several providers of one kind for the same folder. `createFsBlobProvider` orders them per item; with `createFsContentProvider` a large upload makes the other writes to the folder wait. This holds within one process (and one thread). With several, no file is ever broken, but the last write wins: two that change the same item, or the same file in file mode, can lose one of the changes.
 
 ## Capabilities
 

@@ -3,7 +3,7 @@
  * write that fails half way, and what a replaced file keeps (its link, its permissions).
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nodeFs, {
   chmodSync, closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, promises, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
@@ -90,6 +90,31 @@ describe.each(Object.entries(stores))('%s: calls made at once', (_name, make) =>
   });
 });
 
+describe('arguments', () => {
+  it('content: an id that a class computes is used', async () => {
+    class Doc { title = 'a'; get id() { return 'doc1'; } }
+    const p = stores.content!();
+    expect((await p.create(new Doc())).id).toBe('doc1');
+    await expect(p.create(new Doc())).rejects.toThrow('Item already exists: doc1');
+  });
+
+  it.each(Object.entries(stores))('%s: arguments that are none reject, and store nothing', async (name, make) => {
+    const p = make() as any;
+    await p.create({ id: 'a', title: 'old' });
+    const calls = [() => p.update('a', null), () => p.updateMany(undefined, {})];
+    if (name !== 'file') calls.push(() => p.deleteMany(null)); // there it deletes nothing
+    if (name === 'content') calls.push(() => p.create(null), () => p.updateMany(['a'], null));
+    for (const call of calls) await expect(call()).rejects.toThrow(TypeError); // and does not throw at once
+    expect((await p.getList({})).data).toMatchObject([{ id: 'a', title: 'old' }]);
+  });
+
+  it('blob: a write with no content does nothing, whatever the id', async () => {
+    const p = blobs();
+    expect(await p.create({ id: 'posts/hello', title: 'a' })).toEqual({ id: 'posts/hello' });
+    expect(await p.update('posts/hello', { title: 'a' })).toEqual({ id: 'posts/hello' });
+  });
+});
+
 describe('content written at once', () => {
   const [long, short] = ['A'.repeat(400_000), 'b'.repeat(100_000)];
 
@@ -110,6 +135,26 @@ describe('content written at once', () => {
     await Promise.all([p.update('a', { body: long }), p.delete('a')]);
     expect(await p.getOne('a')).toEqual({ id: 'a' });
     expect(readdirSync(at('s'))).toEqual([]);
+  });
+
+  it('blob: what a stopped process was writing goes with the item', async () => {
+    const p = blobs();
+    await p.create({ id: 'a', body: short });
+    writeFileSync(at('s/a/.zodal-1b4e28ba-2fa1-11d2-883f-0016d3cca427.tmp'), 'half');
+    await p.delete('a');
+    expect(readdirSync(at('s'))).toEqual([]);
+  });
+
+  it('content: two copies of the package share the turns', async () => {
+    vi.resetModules();
+    const other = await import('../src/index.js');
+    expect(other.createFsContentProvider).not.toBe(createFsContentProvider);
+    const [p, q] = [stores.content!(), other.createFsContentProvider<Row>({ path: at('s'), contentFields: ['body'] })];
+    for (let n = 0; n < 20; n++) {
+      await p.create({ id: `a${n}` });
+      await Promise.all([p.update(`a${n}`, { title: 'new' }), q.update(`a${n}`, { done: true })]);
+      expect(await p.getOne(`a${n}`)).toMatchObject({ title: 'new', done: true });
+    }
   });
 
   it.skipIf(process.platform === 'win32')('content: providers of one folder, one of them through a link, share the turns', async () => {

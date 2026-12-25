@@ -45,13 +45,28 @@ interface Replacement {
   temp?: string;
 }
 
+/** The name of a file beside: it must not end in `.json`, which makes an item. */
+const [TEMP_PREFIX, TEMP_SUFFIX] = ['.zodal-', '.tmp'];
+
 function planFor(path: string): Replacement {
   const target = endOfLinks(path);
   const now = statSync(target, { throwIfNoEntry: false });
   if (now && !now.isFile()) return { target };
   if (now) accessSync(target, constants.W_OK); // the last step asks for the folder's permission only
-  // Not `join`, for the same reason as in `linkTarget`. The name must not end in `.json`, which makes an item.
-  return { target, now, temp: `${dirname(target)}/.zodal-${randomUUID()}.tmp` };
+  // Not `join`, for the same reason as in `linkTarget`.
+  return { target, now, temp: `${dirname(target)}/${TEMP_PREFIX}${randomUUID()}${TEMP_SUFFIX}` };
+}
+
+/** The files that writes to `folder` left when the process was stopped (or are writing now, from another process). */
+export async function leftoversIn(folder: string): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await fs.readdir(folder);
+  } catch (err) {
+    if (isNoSuchFile(err)) return [];
+    throw err;
+  }
+  return names.filter((name) => name.startsWith(TEMP_PREFIX) && name.endsWith(TEMP_SUFFIX)).map((name) => join(folder, name));
 }
 
 /** Made with no more permissions than the file it replaces has, and only where nothing is. */
@@ -67,8 +82,8 @@ function putInPlace({ target, temp, now }: Replacement): void {
   renameSync(temp!, target);
 }
 
-/** Failures that say "not in this folder" or "not this file", where writing in place may still do. */
-const IN_PLACE_INSTEAD = new Set(['EACCES', 'EPERM', 'EROFS', 'EBUSY', 'EXDEV']);
+/** Failures that say "not in this folder", "not under that name" or "not this file", where writing in place may still do. */
+const IN_PLACE_INSTEAD = new Set(['EACCES', 'EPERM', 'EROFS', 'EBUSY', 'EXDEV', 'ENAMETOOLONG', 'EINVAL', 'ENOTSUP', 'ENOSYS']);
 
 /** Take the file beside away again, and throw `err` unless the write can be done in place instead. */
 function giveUp(temp: string, err: unknown): void {
@@ -115,8 +130,8 @@ function realFolder(path: string): string {
   }
 }
 
-/** The last call under way for each folder. */
-const lastCalls = new Map<string, Promise<unknown>>();
+/** The last call under way for each folder. One map for the process: `import` and `require` each load a copy of this module. */
+const lastCalls: Map<string, Promise<unknown>> = ((globalThis as any)[Symbol.for('@zodal/store-fs/last-calls')] ??= new Map());
 
 /**
  * Run `act` once every earlier call for the same folder is done, whichever provider made it: between its read and its
