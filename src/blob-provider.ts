@@ -93,6 +93,7 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     if (Object.keys(blobs).length === 0) return;
     const dirs = ids.map(blobDir); // throws for an id that is not safe
     const reading = bytesOfEach(blobs); // once for all, so that none is written when a value is refused
+    reading.catch(() => {}); // each turn below rejects with it; before they come, Node would end the process for it
     await Promise.all(ids.map((id, i) => inTurn(dirs[i]!, async () => {
       for (const [field, value] of await reading) await putBlob(id, field, value);
     })));
@@ -195,10 +196,11 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     },
 
     async updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
-      assertSafeIds(ids, idPolicy);
-      const [blobs = {}] = ids.map((id) => blobsOf(data, id)); // the same for each: a reference is refused for all but its own item
-      await putBlobs(ids, blobs);
-      return ids.map((id) => ({ [idField]: id }) as T);
+      const all = [...ids]; // the caller may change its list meanwhile
+      assertSafeIds(all, idPolicy);
+      const [blobs = {}] = all.map((id) => blobsOf(data, id)); // the same for each: a reference is refused for all but its own item
+      await putBlobs(all, blobs);
+      return all.map((id) => ({ [idField]: id }) as T);
     },
 
     async delete(id: string): Promise<void> {

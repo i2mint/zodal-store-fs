@@ -9,9 +9,9 @@ import { types } from 'node:util';
 const hasBytes = (value: object): value is { arrayBuffer(): Promise<ArrayBuffer> } =>
   typeof (value as { arrayBuffer?: unknown }).arrayBuffer === 'function';
 
-/** A `Blob` or `File`: its bytes are there, and can be read again. Those of a `Response` may never come, and come once. */
+/** A `Blob` or `File`: its bytes are there, and can be read again. Those of a `Response` may never come, and come once (one of node-fetch has a `size` too). */
 const isBlobLike = (value: object): value is { arrayBuffer(): Promise<ArrayBuffer> } =>
-  hasBytes(value) && typeof (value as { size?: unknown }).size === 'number';
+  hasBytes(value) && typeof (value as { size?: unknown }).size === 'number' && typeof (value as { slice?: unknown }).slice === 'function';
 
 /** An object literal, of any realm, or an array: what JSON is made for. */
 function isPlain(value: object): boolean {

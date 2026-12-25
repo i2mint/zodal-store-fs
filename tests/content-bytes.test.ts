@@ -61,6 +61,7 @@ const refused: Record<string, () => unknown> = {
   'an ArrayBuffer inside an object': () => ({ data: new ArrayBuffer(3) }),
   'a circle': () => { const a: any = {}; a.a = a; return a; },
   Response: () => new Response('x'),
+  'a Response of node-fetch': () => ({ size: 0, arrayBuffer: () => new Promise(() => {}) }),
   'a Response whose body never comes': () => new Response(new ReadableStream()),
   'a File with fields of its own, inside an object': () => ({ files: [Object.assign(new File(['x'], 'a'), { path: './a' })] }),
   'a Map with a field of its own': () => Object.assign(new Map([['a', 1]]), { size_: 1 }),
@@ -103,6 +104,27 @@ it.each(['content', 'blob'])('%s: updateMany reads a value once, and gives it to
   const once = Object.assign(new Blob(['new']), { arrayBuffer: async () => { reads++; return new TextEncoder().encode('new').buffer; } });
   expect((await p.updateMany(['a', 'b', 'c'], { body: once })).map(({ id }) => id)).toEqual(['a', 'b', 'c']);
   expect([reads, ...Object.entries(files()).filter(([file]) => file.endsWith('.bin')).map(([, text]) => String(text))]).toEqual([1, 'new', 'new', 'new']);
+});
+
+it.each(['content', 'blob'])('%s: a value refused while an earlier write is under way rejects its own call only', async (name) => {
+  const p = providers[name]!();
+  await p.create({ id: 'a' });
+  const unhandled: unknown[] = [];
+  const note = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', note);
+  try {
+    const ids = ['a'];
+    const calls = [p.update('a', { body: Buffer.alloc(5_000_000) }), p.update('a', { body: new Map() }), p.updateMany(ids, { body: 'last' })];
+    ids[0] = 'z';
+    const results = await Promise.allSettled(calls);
+    await new Promise((done) => { setTimeout(done, 20); });
+    expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+    expect((results[2] as any).value).toMatchObject([{ id: 'a' }]);
+  } finally {
+    process.off('unhandledRejection', note);
+  }
+  expect(unhandled).toEqual([]);
+  expect(String(stored())).toBe('last');
 });
 
 it('content: an id that is not usable, taken or unknown is said before the value is read', async () => {
