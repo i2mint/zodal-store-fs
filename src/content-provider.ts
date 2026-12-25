@@ -21,6 +21,7 @@ import { isNoSuchFile, notFound, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
+import { inTurn, replaceFile } from './write-file.js';
 
 /** Content reference — matches @zodal/core ContentRef (available in >= 0.2.0). */
 export interface ContentRef {
@@ -135,7 +136,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
   async function writeItemFile(id: string, path: string, content: string | Uint8Array): Promise<void> {
     await folder.ensure();
     try {
-      await fs.writeFile(path, content);
+      await replaceFile(path, content);
     } catch (err) {
       throw writeError(err, id);
     }
@@ -208,6 +209,92 @@ export function createFsContentProvider<T extends Record<string, any>>(
     return items;
   }
 
+  // --- The writes. Each reads before it writes, so they go one after the other (`inTurn`, below) ---
+
+  async function createItem(data: Partial<T>): Promise<T> {
+    const content = contentToWrite(splitFields(data as Record<string, any>).content);
+    const given = (data as any)[idField];
+    if (given != null && (await exists(String(given)))) {
+      throw new Error(`Item already exists: ${given}`);
+    }
+    let id = given != null ? String(given) : String(nextId++);
+    while (given == null && (await exists(id))) id = String(nextId++);
+    const withId = { ...data, [idField]: id };
+    const { meta } = splitFields(withId as Record<string, any>);
+
+    await writeMeta(id, meta);
+    for (const [field, value] of Object.entries(content)) {
+      await writeContent(id, field, value);
+    }
+
+    return meta as T;
+  }
+
+  async function updateItem(id: string, data: Partial<T>): Promise<T> {
+    assertIdUnchanged(id, data, idField);
+    const { meta, content: given } = splitFields(data as Record<string, any>);
+    const content = contentToWrite(given, id);
+
+    let result: Record<string, any>;
+    if (Object.keys(meta).length > 0) {
+      const existing = await readMeta(id);
+      result = { ...existing, ...meta, [idField]: existing[idField] };
+      await writeMeta(id, result);
+    } else {
+      result = await readMeta(id);
+    }
+
+    for (const [field, value] of Object.entries(content)) {
+      await writeContent(id, field, value);
+    }
+
+    return result as T;
+  }
+
+  async function updateItems(ids: string[], data: Partial<T>): Promise<T[]> {
+    // Validate every id first (an unsafe id rejects the whole call), then skip ids with
+    // no item (the DataProvider contract).
+    assertSafeIds(ids, idPolicy);
+    for (const id of ids) assertIdUnchanged(id, data, idField);
+    // Before any is written too: a reference that belongs to one of the items is refused for the others.
+    const { content } = splitFields(data as Record<string, any>);
+    if (Object.values(content).some(isContentRef)) {
+      for (const id of ids) if (await exists(id)) contentToWrite(content, id);
+    }
+    const updated: T[] = [];
+    for (const id of ids) {
+      if (await exists(id)) updated.push(await updateItem(id, data));
+    }
+    return updated;
+  }
+
+  async function deleteItem(id: string): Promise<void> {
+    try {
+      await fs.access(metaPath(id)); // no item (nor a link to nothing): leave everything as it is
+      folder.saw();
+      await deleteContentFiles(id); // first: when it fails the item stays, and can be deleted again
+      await fs.unlink(metaPath(id));
+    } catch (err) {
+      throw await itemError(err, id);
+    }
+  }
+
+  async function deleteItems(ids: string[]): Promise<void> {
+    // Validate every id first (an unsafe id rejects the whole call), then skip ids with
+    // no item (the DataProvider contract).
+    assertSafeIds(ids, idPolicy);
+    for (const id of ids) {
+      if (await exists(id)) await deleteItem(id);
+    }
+  }
+
+  async function setItemContent(id: string, field: string, content: unknown): Promise<ContentRef> {
+    if (!contentSet.has(field)) throw new Error(`'${field}' is not a content field`);
+    // Content of no item would outlive `delete(id)`, which finds none, and go to a later item with this id.
+    if (!(await exists(id))) throw notFound(id);
+    for (const value of Object.values(contentToWrite({ [field]: content }, id))) await writeContent(id, field, value);
+    return toContentRef(id, field);
+  }
 
   return {
     async getList(params: GetListParams): Promise<GetListResult<T>> {
@@ -225,81 +312,29 @@ export function createFsContentProvider<T extends Record<string, any>>(
       return applyContentStrategy(meta) as T;
     },
 
-    async create(data: Partial<T>): Promise<T> {
-      const content = contentToWrite(splitFields(data as Record<string, any>).content);
-      const given = (data as any)[idField];
-      if (given != null && (await exists(String(given)))) {
-        throw new Error(`Item already exists: ${given}`);
-      }
-      let id = given != null ? String(given) : String(nextId++);
-      while (given == null && (await exists(id))) id = String(nextId++);
-      const withId = { ...data, [idField]: id };
-      const { meta } = splitFields(withId as Record<string, any>);
-
-      await writeMeta(id, meta);
-      for (const [field, value] of Object.entries(content)) {
-        await writeContent(id, field, value);
-      }
-
-      return meta as T;
+    // Each takes the arguments as they are now: the caller may change them before the call's turn comes.
+    create(data: Partial<T>): Promise<T> {
+      const given = { ...data };
+      return inTurn(basePath, () => createItem(given));
     },
 
-    async update(id: string, data: Partial<T>): Promise<T> {
-      assertIdUnchanged(id, data, idField);
-      const { meta, content: given } = splitFields(data as Record<string, any>);
-      const content = contentToWrite(given, id);
-
-      let result: Record<string, any>;
-      if (Object.keys(meta).length > 0) {
-        const existing = await readMeta(id);
-        result = { ...existing, ...meta, [idField]: existing[idField] };
-        await writeMeta(id, result);
-      } else {
-        result = await readMeta(id);
-      }
-
-      for (const [field, value] of Object.entries(content)) {
-        await writeContent(id, field, value);
-      }
-
-      return result as T;
+    update(id: string, data: Partial<T>): Promise<T> {
+      const given = { ...data };
+      return inTurn(basePath, () => updateItem(id, given));
     },
 
-    async updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
-      // Validate every id first (an unsafe id rejects the whole call), then skip ids with
-      // no item (the DataProvider contract).
-      assertSafeIds(ids, idPolicy);
-      for (const id of ids) assertIdUnchanged(id, data, idField);
-      // Before any is written too: a reference that belongs to one of the items is refused for the others.
-      const { content } = splitFields(data as Record<string, any>);
-      if (Object.values(content).some(isContentRef)) {
-        for (const id of ids) if (await exists(id)) contentToWrite(content, id);
-      }
-      const updated: T[] = [];
-      for (const id of ids) {
-        if (await exists(id)) updated.push(await this.update(id, data));
-      }
-      return updated;
+    updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
+      const [all, given] = [[...ids], { ...data }];
+      return inTurn(basePath, () => updateItems(all, given));
     },
 
-    async delete(id: string): Promise<void> {
-      try {
-        await fs.access(metaPath(id)); // no item (nor a link to nothing): leave everything as it is
-        folder.saw();
-        await deleteContentFiles(id); // first: when it fails the item stays, and can be deleted again
-        await fs.unlink(metaPath(id));
-      } catch (err) {
-        throw await itemError(err, id);
-      }
+    delete(id: string): Promise<void> {
+      return inTurn(basePath, () => deleteItem(id));
     },
 
-    async deleteMany(ids: string[]): Promise<void> {
-      // Validate every id first (an unsafe id rejects the whole call), then skip ids with
-      // no item (the DataProvider contract).
-      assertSafeIds(ids, idPolicy);
-      for (const id of ids) {
-        if (await exists(id)) await this.delete(id);
-      }
+    deleteMany(ids: string[]): Promise<void> {
+      const all = [...ids];
+      return inTurn(basePath, () => deleteItems(all));
     },
 
     getCapabilities(): ProviderCapabilities {
@@ -318,12 +353,8 @@ export function createFsContentProvider<T extends Record<string, any>>(
       return readContent(id, field);
     },
 
-    async setContent(id: string, field: string, content: unknown): Promise<ContentRef> {
-      if (!contentSet.has(field)) throw new Error(`'${field}' is not a content field`);
-      // Content of no item would outlive `delete(id)`, which finds none, and go to a later item with this id.
-      if (!(await exists(id))) throw notFound(id);
-      for (const value of Object.values(contentToWrite({ [field]: content }, id))) await writeContent(id, field, value);
-      return toContentRef(id, field);
+    setContent(id: string, field: string, content: unknown): Promise<ContentRef> {
+      return inTurn(basePath, () => setItemContent(id, field, content));
     },
   } as DataProvider<T>;
 }

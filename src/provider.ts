@@ -8,13 +8,14 @@
  * All query operations are client-side.
  */
 
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult, ProviderCapabilities } from '@zodal/store';
 import { applyQuery } from '@zodal/store';
 import { isNoSuchFile, notFound, unreachable, writeError } from './not-found.js';
 import { assertIdUnchanged, assertSafeId, assertSafeIds } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
+import { endOfLinks, replaceFileSync } from './write-file.js';
 
 export interface FsProviderOptions {
   /**
@@ -57,23 +58,9 @@ export function createFsProvider<T extends Record<string, any>>(
     }
   }
 
-  /** Where the link `file` leads, one step. */
-  function linkTarget(file: string): string {
-    const target = readlinkSync(file);
-    if (process.platform === 'win32') return resolve(realpathSync(dirname(file)), target);
-    // Not `resolve` or `join`: they drop `alias/..` as text, and when `alias` is itself a link, the system
-    // goes to the parent of the folder it leads to.
-    return isAbsolute(target) ? target : `${dirname(file)}/${target}`;
-  }
-
   /** The folder that holds the store's file or files; for a file that is a link, the one its target is in. */
   function folderOf(): string {
-    if (mode === 'directory') return storagePath;
-    let file = storagePath;
-    while (existsSync(dirname(file)) && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      file = linkTarget(file);
-    }
-    return dirname(file);
+    return mode === 'directory' ? storagePath : dirname(endOfLinks(storagePath));
   }
 
   /** The error of a filesystem call, unless the store's folder is gone: then every call says so. */
@@ -133,12 +120,12 @@ export function createFsProvider<T extends Record<string, any>>(
       } else {
         items[index] = item;
       }
-      writeFileSync(storagePath, JSON.stringify(items, null, 2), 'utf-8');
+      replaceFileSync(storagePath, JSON.stringify(items, null, 2));
       return;
     }
     // directory mode
     try {
-      writeFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2), 'utf-8');
+      replaceFileSync(itemPath(getItemId(item)), JSON.stringify(item, null, 2));
     } catch (err) {
       throw writeError(reachError(err), getItemId(item));
     }
@@ -147,7 +134,7 @@ export function createFsProvider<T extends Record<string, any>>(
   function removeItem(id: string): void {
     if (mode === 'file') {
       const items = readAllItems().filter(i => getItemId(i) !== id);
-      writeFileSync(storagePath, JSON.stringify(items, null, 2), 'utf-8');
+      replaceFileSync(storagePath, JSON.stringify(items, null, 2));
       return;
     }
     // directory mode
@@ -174,9 +161,8 @@ export function createFsProvider<T extends Record<string, any>>(
     return readAllItems().some(i => getItemId(i) === id);
   }
 
-  // --- Local getOne to avoid `this` issues ---
-
-  async function getOneItem(id: string): Promise<T> {
+  // Not `async`: a call that reads an item and writes it must not let another one in between.
+  function getOneItem(id: string): T {
     if (mode === 'directory') {
       const filePath = itemPath(id);
       let raw: string;
@@ -221,7 +207,7 @@ export function createFsProvider<T extends Record<string, any>>(
 
     async update(id: string, data: Partial<T>): Promise<T> {
       assertIdUnchanged(id, data, idField);
-      const existing = await getOneItem(id);
+      const existing = getOneItem(id);
       // The stored id wins: the check above reads data once, the spread would read it again.
       const updated = { ...existing, ...data, [idField]: (existing as any)[idField] };
       writeItem(updated);
@@ -234,7 +220,7 @@ export function createFsProvider<T extends Record<string, any>>(
       const updated: T[] = [];
       for (const id of ids) {
         try {
-          const existing = await getOneItem(id);
+          const existing = getOneItem(id);
           const item = { ...existing, ...data, [idField]: (existing as any)[idField] };
           writeItem(item);
           updated.push({ ...item });
@@ -261,7 +247,7 @@ export function createFsProvider<T extends Record<string, any>>(
         const items = readAllItems();
         const idSet = new Set(ids);
         const remaining = items.filter(i => !idSet.has(getItemId(i)));
-        writeFileSync(storagePath, JSON.stringify(remaining, null, 2), 'utf-8');
+        replaceFileSync(storagePath, JSON.stringify(remaining, null, 2));
         return;
       }
       assertSafeIds(ids, idPolicy);

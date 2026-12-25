@@ -34,6 +34,7 @@ import type { IdPolicy } from './safe-id.js';
 import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
+import { inTurn, replaceFile } from './write-file.js';
 
 export interface FsBlobProviderOptions {
   /** Base directory for blob storage. */
@@ -86,17 +87,24 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     return Object.entries(contentToWrite(Object.fromEntries(given), id));
   }
 
+  /** Write blobs to item `id`, once the writes and deletes asked for before are done: the last one asked for stays. */
+  function putBlobs(id: string, blobs: [field: string, value: unknown][]): Promise<void> {
+    return inTurn(blobDir(id), async () => {
+      for (const [field, value] of blobs) await putBlob(id, field, value);
+    });
+  }
+
   async function putBlob(id: string, field: string, content: unknown): Promise<void> {
     const path = blobPath(id, field);
     await folder.ensure();
     try {
       await makeBlobDir(id);
       if (Buffer.isBuffer(content) || content instanceof Uint8Array) {
-        await fs.writeFile(path, content);
+        await replaceFile(path, content);
       } else if (typeof content === 'string') {
-        await fs.writeFile(path, content, 'utf-8');
+        await replaceFile(path, content);
       } else {
-        await fs.writeFile(path, JSON.stringify(content));
+        await replaceFile(path, JSON.stringify(content));
       }
     } catch (err) {
       throw writeError(err, id);
@@ -178,12 +186,12 @@ export function createFsBlobProvider<T extends Record<string, any>>(
         throw new Error(`createFsBlobProvider.create needs data.${idField}: blobs are stored under the item's id`);
       }
       const id = String((data as any)[idField]);
-      for (const [field, value] of blobsOf(data)) await putBlob(id, field, value);
+      await putBlobs(id, blobsOf(data));
       return { [idField]: id } as T;
     },
 
     async update(id: string, data: Partial<T>): Promise<T> {
-      for (const [field, value] of blobsOf(data, id)) await putBlob(id, field, value);
+      await putBlobs(id, blobsOf(data, id));
       return { [idField]: id } as T;
     },
 
@@ -194,7 +202,7 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     },
 
     async delete(id: string): Promise<void> {
-      await deleteBlobs(id);
+      await inTurn(blobDir(id), () => deleteBlobs(id));
     },
 
     async deleteMany(ids: string[]): Promise<void> {

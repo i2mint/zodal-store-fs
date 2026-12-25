@@ -4,7 +4,7 @@ zodal DataProvider adapter for local filesystem (Node.js).
 
 Two storage modes:
 
-- **Directory mode** (default): Each item is a separate `{id}.json` file in a folder. Good for larger datasets and concurrent access.
+- **Directory mode** (default): Each item is a separate `{id}.json` file in a folder. Good for larger datasets and concurrent reads.
 - **Single-file mode**: All items stored in one JSON array file. Simpler for small datasets.
 
 All query operations (sort, filter, search, pagination) are evaluated client-side.
@@ -79,6 +79,12 @@ No option is a secret or a live object, so options can be saved and shared as th
 "There is no such file" is the only failure that means "no item" or "no content". Any other one (no permission, an I/O error, a folder that was there and is gone) rejects, so nothing that writes only what is absent can replace content it could not read. `createFsBlobProvider` reads every content field in `getOne`: one field that cannot be read rejects the call, for the other fields too, and so does `getContent` of `createBifurcatedProvider`, which goes through it. Its `getList` answers only whether it holds an id; any other filter is an error. `getList` of `createFsContentProvider` passes over a `.json` file that is not valid JSON. `delete` rejects as well when a content file cannot be deleted, after trying the others; `createFsContentProvider` then keeps the item, so the call can be repeated; its `deleteMany` stops there. Behind `createBifurcatedProvider` of `@zodal/store` up to 0.2, `delete` and `update` pass over a failure of the content provider: the item goes, or is updated, and the content stays as it was. From 0.3 on they reject.
 
 `setContent` of `createFsContentProvider` rejects with `NotFound` for an id with no item: create the item first. For content alone, with the items kept elsewhere, use `createFsBlobProvider`.
+
+## Writes
+
+A file of the store is replaced in one step: the new content goes to a file beside it (`.zodal-….tmp`), which then takes its place. So a reader never sees a file that is half written, and a write that fails or is cut short (a full disk, a stopped process) leaves the old file as it was. The file keeps its permissions and its owner, and a link stays a link. A stopped process can leave a `.zodal-….tmp` file behind, which no provider reads; delete it when nothing writes to the store. Where a second file cannot be made, or cannot take the place of the first (a folder without write permission, a file mounted by itself into a container), the file is written in place, without that protection.
+
+Calls made at once, without waiting for each other, do not undo each other: writes to one store go one after the other in the order of the calls, also from several providers for the same folder (`createFsBlobProvider`: per item). This holds within one process. With several processes no file is ever broken, but the last write wins: two that change the same item, or the same file in file mode, can lose one of the changes.
 
 ## Capabilities
 
