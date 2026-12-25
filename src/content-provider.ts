@@ -15,7 +15,6 @@ import { join, basename } from 'node:path';
 import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
-import { isContentRef } from '@zodal/core';
 import { bytesOfEach } from './content-bytes.js';
 import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, notFound, unlinkAll, writeError } from './not-found.js';
@@ -215,7 +214,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
   // --- The writes. Each reads before it writes, so they go one after the other (`inTurn`, below) ---
 
   async function createItem(data: Partial<T>): Promise<T> {
-    const content = await bytesOfEach(contentToWrite(splitFields(data as Record<string, any>).content));
+    const toWrite = contentToWrite(splitFields(data as Record<string, any>).content);
     const given = (data as any)[idField];
     if (given != null && (await exists(String(given)))) {
       throw new Error(`Item already exists: ${given}`);
@@ -224,6 +223,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
     while (given == null && (await exists(id))) id = String(nextId++);
     const withId = { ...data, [idField]: id };
     const { meta } = splitFields(withId as Record<string, any>);
+    const content = await bytesOfEach(toWrite);
 
     await writeMeta(id, meta);
     await writeContents(id, content);
@@ -233,20 +233,18 @@ export function createFsContentProvider<T extends Record<string, any>>(
 
   async function updateItem(id: string, data: Partial<T>): Promise<T> {
     assertIdUnchanged(id, data, idField);
-    const { meta, content: given } = splitFields(data as Record<string, any>);
-    const content = await bytesOfEach(contentToWrite(given, id));
+    const { meta, content } = splitFields(data as Record<string, any>);
+    const toWrite = contentToWrite(content, id);
+    await readMeta(id); // throws when there is no such item
+    return change(id, meta, await bytesOfEach(toWrite));
+  }
 
-    let result: Record<string, any>;
-    if (Object.keys(meta).length > 0) {
-      const existing = await readMeta(id);
-      result = { ...existing, ...meta, [idField]: existing[idField] };
-      await writeMeta(id, result);
-    } else {
-      result = await readMeta(id);
-    }
-
+  /** Write the fields `meta` and the bytes of the content fields to item `id`. */
+  async function change(id: string, meta: Record<string, any>, content: Awaited<ReturnType<typeof bytesOfEach>>): Promise<T> {
+    const existing = await readMeta(id);
+    const result = { ...existing, ...meta, [idField]: existing[idField] };
+    if (Object.keys(meta).length > 0) await writeMeta(id, result);
     await writeContents(id, content);
-
     return result as T;
   }
 
@@ -255,15 +253,15 @@ export function createFsContentProvider<T extends Record<string, any>>(
     // no item (the DataProvider contract).
     assertSafeIds(ids, idPolicy);
     for (const id of ids) assertIdUnchanged(id, data, idField);
-    // Before any is written too: a reference that belongs to one of the items is refused for the others.
-    const { content } = splitFields(data as Record<string, any>);
-    if (Object.values(content).some(isContentRef)) {
-      for (const id of ids) if (await exists(id)) contentToWrite(content, id);
-    }
+    const found: string[] = [];
+    for (const id of ids) if (await exists(id)) found.push(id);
+    // Before any is written too: a reference that belongs to one of the items is refused for the others,
+    // so what is left to write is the same for each. Its bytes are read once.
+    const { meta, content } = splitFields(data as Record<string, any>);
+    const [toWrite = {}] = found.map((id) => contentToWrite(content, id));
+    const bytes = await bytesOfEach(toWrite);
     const updated: T[] = [];
-    for (const id of ids) {
-      if (await exists(id)) updated.push(await updateItem(id, data));
-    }
+    for (const id of found) updated.push(await change(id, meta, bytes));
     return updated;
   }
 

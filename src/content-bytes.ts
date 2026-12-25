@@ -5,9 +5,13 @@
 
 import { types } from 'node:util';
 
-/** Is `value` a `Blob` (or a `File`, a `Response`...), of this realm or of a polyfill? */
-const isBlobLike = (value: object): value is { arrayBuffer(): Promise<ArrayBuffer> } =>
+/** Has `value` bytes to read: a `Blob` or `File`, of this realm or of a polyfill, or a `Response` or `Request`? */
+const hasBytes = (value: object): value is { arrayBuffer(): Promise<ArrayBuffer> } =>
   typeof (value as { arrayBuffer?: unknown }).arrayBuffer === 'function';
+
+/** A `Blob` or `File`: its bytes are there, and can be read again. Those of a `Response` may never come, and come once. */
+const isBlobLike = (value: object): value is { arrayBuffer(): Promise<ArrayBuffer> } =>
+  hasBytes(value) && typeof (value as { size?: unknown }).size === 'number';
 
 /** An object literal, of any realm, or an array: what JSON is made for. */
 function isPlain(value: object): boolean {
@@ -16,10 +20,12 @@ function isPlain(value: object): boolean {
   return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
-/** Does JSON lose `value`: a stream, or an object of a class that shows nothing of what it holds? */
+/** Does JSON lose `value`: a stream, a `Map`, a `Blob`..., or an object of a class that shows nothing of what it holds? */
 const isLostInJson = (value: object): boolean =>
+  hasBytes(value) || types.isMap(value) || types.isSet(value) || types.isPromise(value) || types.isAnyArrayBuffer(value) ||
   typeof (value as { pipe?: unknown }).pipe === 'function' || Symbol.asyncIterator in value ||
-  (!isPlain(value) && !types.isTypedArray(value) && Object.keys(value).length === 0);
+  (value instanceof Uint8Array && !types.isTypedArray(value)) || // a `Proxy` of one
+  (!isPlain(value) && !types.isTypedArray(value) && !types.isBoxedPrimitive(value) && Object.keys(value).length === 0);
 
 const nameOf = (value: unknown): string => (value === null || typeof value !== 'object' ? typeof value : value.constructor?.name ?? 'object');
 
@@ -34,7 +40,7 @@ async function contentBytes(field: string, value: unknown): Promise<string | Uin
   if (typeof value === 'object' && value !== null && isBlobLike(value)) return Buffer.from(await value.arrayBuffer());
 
   const refuse = (what: unknown) => {
-    throw new TypeError(`Field '${field}': ${nameOf(what)} cannot be stored as content; give a string, a Blob or File, an ArrayBuffer or typed array, or a value that JSON can hold`);
+    throw new TypeError(`Field '${field}': ${nameOf(what)} cannot be stored as content; give a string, a Blob or File, an ArrayBuffer or typed array, or a value that JSON can hold (of a stream or a Response, the bytes)`);
   };
   const json = JSON.stringify(value, (_key, inner) => {
     if (typeof inner === 'object' && inner !== null && isLostInJson(inner)) refuse(inner);

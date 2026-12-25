@@ -72,7 +72,7 @@ No option is a secret or a live object, so options can be saved and shared as th
 
 ## What content can be
 
-`createFsContentProvider` and `createFsBlobProvider` store the bytes of a string (as UTF-8), a `Blob` or `File` (what an upload form gives), an `ArrayBuffer`, and a `Buffer` or any other view of one. Any other value is stored as JSON, and read back as the bytes of that JSON. A value that JSON would lose rejects with a `TypeError` before anything is written: a stream, a `Map`, a function, or a `Blob` inside an object. Read a stream first, for example with `new Response(stream)`, which is accepted. The type and the name of a `File` are not kept: put them in fields of the item.
+`createFsContentProvider` and `createFsBlobProvider` store the bytes of a string (as UTF-8), a `Blob` or `File` (what an upload form gives), an `ArrayBuffer`, and a `Buffer` or any other view of one. Any other value is stored as JSON, and read back as the bytes of that JSON. A value that JSON would lose rejects with a `TypeError` before anything is written: a stream, a `Response`, a `Map`, a function, a `Blob` inside an object, or an instance of a class that has no fields to show. Of a stream, give the bytes: `await new Response(stream).arrayBuffer()`. Inside an object, JSON's own rules hold: a function is left out, and `NaN` is `null`. The type and the name of a `File` are not kept: put them in fields of the item.
 
 ## Editing an item keeps its content
 
@@ -124,7 +124,7 @@ Calls made at once, without waiting for each other, do not undo each other: writ
 
 ## Ids and file names
 
-Wherever an id becomes part of a file name (directory mode, `createFsContentProvider`, `createFsBlobProvider`), it must be a single ordinary path segment: non-empty, not `.` or `..`, and free of `/`, `\` and NUL. Any other id is rejected with an `Unsafe id` error before the filesystem is touched, in every call, so an id taken from a URL can never read, write or delete outside the store. File mode stores ids only inside the JSON array, so it accepts any id.
+Wherever an id becomes part of a file name (directory mode, `createFsContentProvider`, `createFsBlobProvider`), it must be a single ordinary path segment: non-empty, not `.` or `..`, and free of `/`, `\` and NUL. Any other id is rejected with an `Unsafe id` error before the filesystem is touched, so an id taken from a URL can never read, write or delete outside the store. (A write of `createFsBlobProvider` with no content to store does nothing, whatever the id.) File mode stores ids only inside the JSON array, so it accepts any id.
 
 **Portable ids** (`ids: 'portable'`, every provider): on macOS's default filesystem `A` and `a` (and the NFC/NFD forms of one text) are the same file, and Windows strips a trailing dot, reads `a:b` as a data stream and reserves `con`, `nul`, `com1`.... With `ids: 'portable'` an id must be lowercase ASCII letters, digits, `.`, `_` or `-`, at most 200 characters, not end in `.` and not be a device name, and content field names and extensions must be lowercase, so no two ids can share a file on any of these systems. It checks ids as they are used; files written earlier under other names are still listed by `getList`, but reading, updating or deleting them by such an id is refused. File mode ignores it (ids are not file names there).
 

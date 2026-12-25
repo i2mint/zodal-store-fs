@@ -88,12 +88,14 @@ export function createFsBlobProvider<T extends Record<string, any>>(
     return contentToWrite(Object.fromEntries(given), id);
   }
 
-  /** Write blobs to item `id`, once the writes and deletes asked for before are done: the last one asked for stays. */
-  async function putBlobs(id: string, blobs: Record<string, unknown>): Promise<void> {
+  /** Write the same blobs to each item, once the writes and deletes asked for before are done: the last one asked for stays. */
+  async function putBlobs(ids: string[], blobs: Record<string, unknown>): Promise<void> {
     if (Object.keys(blobs).length === 0) return;
-    await inTurn(blobDir(id), async () => {
-      for (const [field, value] of await bytesOfEach(blobs)) await putBlob(id, field, value);
-    });
+    const dirs = ids.map(blobDir); // throws for an id that is not safe
+    const reading = bytesOfEach(blobs); // once for all, so that none is written when a value is refused
+    await Promise.all(ids.map((id, i) => inTurn(dirs[i]!, async () => {
+      for (const [field, value] of await reading) await putBlob(id, field, value);
+    })));
   }
 
   async function putBlob(id: string, field: string, content: string | Uint8Array): Promise<void> {
@@ -183,19 +185,20 @@ export function createFsBlobProvider<T extends Record<string, any>>(
         throw new Error(`createFsBlobProvider.create needs data.${idField}: blobs are stored under the item's id`);
       }
       const id = String((data as any)[idField]);
-      await putBlobs(id, blobsOf(data));
+      await putBlobs([id], blobsOf(data));
       return { [idField]: id } as T;
     },
 
     async update(id: string, data: Partial<T>): Promise<T> {
-      await putBlobs(id, blobsOf(data, id));
+      await putBlobs([id], blobsOf(data, id));
       return { [idField]: id } as T;
     },
 
     async updateMany(ids: string[], data: Partial<T>): Promise<T[]> {
       assertSafeIds(ids, idPolicy);
-      for (const id of ids) blobsOf(data, id); // before any is written
-      return Promise.all(ids.map(id => this.update(id, data)));
+      const [blobs = {}] = ids.map((id) => blobsOf(data, id)); // the same for each: a reference is refused for all but its own item
+      await putBlobs(ids, blobs);
+      return ids.map((id) => ({ [idField]: id }) as T);
     },
 
     async delete(id: string): Promise<void> {

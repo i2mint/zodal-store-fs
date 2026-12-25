@@ -26,7 +26,7 @@ const providers: Record<string, () => DataProvider<Doc>> = {
 
 /** Every file under the store, with what is in it. */
 const files = () => Object.fromEntries(readdirSync(join(dir, 's'), { recursive: true, withFileTypes: true })
-  .filter((f) => f.isFile()).map((f) => [f.name, readFileSync(join(f.parentPath, f.name))]));
+  .filter((f) => f.isFile()).map((f) => [join(f.parentPath, f.name), readFileSync(join(f.parentPath, f.name))]));
 const stored = (field = 'body') => Object.entries(files()).find(([name]) => name.endsWith(`${field}.bin`))?.[1];
 
 const bytes = Uint8Array.from([0, 255, 1, 128, 37, 80]);
@@ -34,7 +34,6 @@ const kept: Record<string, [value: () => unknown, stored: Uint8Array | string]> 
   Blob: [() => new Blob([bytes]), bytes],
   File: [() => new File([bytes], 'a.pdf', { type: 'application/pdf' }), bytes],
   'an empty Blob': [() => new Blob([]), ''],
-  Response: [() => new Response(bytes), bytes],
   ArrayBuffer: [() => bytes.slice().buffer, bytes],
   SharedArrayBuffer: [() => { const b = new SharedArrayBuffer(6); new Uint8Array(b).set(bytes); return b; }, bytes],
   Buffer: [() => Buffer.from(bytes), bytes],
@@ -46,6 +45,7 @@ const kept: Record<string, [value: () => unknown, stored: Uint8Array | string]> 
   'an instance with fields': [() => new (class Note { text = 'x'; })(), '{"text":"x"}'],
   'an object without a prototype': [() => Object.create(null), '{}'],
   'a typed array inside JSON': [() => ({ v: new Uint8Array([7]), none: new Uint8Array() }), '{"v":{"0":7},"none":{}}'],
+  'boxed values': [() => [new Number(5), new Boolean(false), new String('')], '[5,false,""]'],
   null: [() => null, 'null'],
   'a number': [() => 0, '0'],
 };
@@ -60,7 +60,13 @@ const refused: Record<string, () => unknown> = {
   'a File inside an object': () => ({ files: [new File(['x'], 'a')] }),
   'an ArrayBuffer inside an object': () => ({ data: new ArrayBuffer(3) }),
   'a circle': () => { const a: any = {}; a.a = a; return a; },
-  'a used Response': () => { const r = new Response('x'); void r.text(); return r; },
+  Response: () => new Response('x'),
+  'a Response whose body never comes': () => new Response(new ReadableStream()),
+  'a File with fields of its own, inside an object': () => ({ files: [Object.assign(new File(['x'], 'a'), { path: './a' })] }),
+  'a Map with a field of its own': () => Object.assign(new Map([['a', 1]]), { size_: 1 }),
+  'a Proxy of a typed array': () => new Proxy(new Uint8Array([65]), {}),
+  'an instance that shows nothing': () => new (class Box { #x = 1; get x() { return this.#x; } })(),
+  'a Blob that cannot be read': () => Object.assign(new Blob(['x']), { arrayBuffer: () => Promise.reject(new TypeError('gone')) }),
 };
 
 describe.each(Object.entries(providers))('%s', (name, make) => {
@@ -79,14 +85,33 @@ describe.each(Object.entries(providers))('%s', (name, make) => {
 
   it.each(Object.entries(refused))('refuses %s, and changes nothing', async (_what, value) => {
     const p = make();
-    await p.create({ id: 'a', name: 'a', body: 'precious', thumb: 'small' });
+    for (const id of ['a', 'c', 'd']) await p.create({ id, name: id, body: 'precious', thumb: 'small' });
     const before = files();
     const calls = [() => p.create({ id: 'b', name: 'b', thumb: 'first', body: value() }), ...(name === 'bifurcated' ? [] : [
-      () => p.update('a', { name: 'new', thumb: 'new', body: value() }), () => p.updateMany(['a'], { name: 'new', body: value() })])];
+      () => p.update('a', { name: 'new', thumb: 'new', body: value() }), () => p.updateMany(['a', 'c', 'd'], { name: 'new', thumb: 'new', body: value() })])];
     if (p.setContent) calls.push(() => p.setContent!('a', 'body', value()) as any);
     for (const call of calls) await expect(call()).rejects.toThrow(TypeError);
+    if (name !== 'bifurcated') await p.update('d', { thumb: 'small' }); // comes after what the calls before may still be writing
     expect(files()).toEqual(before);
   });
+});
+
+it.each(['content', 'blob'])('%s: updateMany reads a value once, and gives it to every item', async (name) => {
+  const p = providers[name]!();
+  for (const id of ['a', 'b', 'c']) await p.create({ id, body: 'old' });
+  let reads = 0;
+  const once = Object.assign(new Blob(['new']), { arrayBuffer: async () => { reads++; return new TextEncoder().encode('new').buffer; } });
+  expect((await p.updateMany(['a', 'b', 'c'], { body: once })).map(({ id }) => id)).toEqual(['a', 'b', 'c']);
+  expect([reads, ...Object.entries(files()).filter(([file]) => file.endsWith('.bin')).map(([, text]) => String(text))]).toEqual([1, 'new', 'new', 'new']);
+});
+
+it('content: an id that is not usable, taken or unknown is said before the value is read', async () => {
+  const p = providers.content!();
+  await p.create({ id: 'a' });
+  const body = new Map();
+  await expect(p.update('../x', { body })).rejects.toThrow('Unsafe id');
+  await expect(p.update('b', { body })).rejects.toThrow('not found');
+  await expect(p.create({ id: 'a', body })).rejects.toThrow('already exists');
 });
 
 it('content: setContent refuses undefined', async () => {
