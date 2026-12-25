@@ -157,7 +157,7 @@ export function createFsProvider<T extends Record<string, any>>(
   }
 
   function exists(id: string): boolean {
-    if (mode === 'directory') return existsSync(join(storagePath, `${id}.json`));
+    if (mode === 'directory') return existsSync(itemPath(id));
     return readAllItems().some(i => getItemId(i) === id);
   }
 

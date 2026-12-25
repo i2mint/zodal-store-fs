@@ -31,6 +31,7 @@ import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { assertSafeId, assertSafeIds, assertPortableNameParts } from './safe-id.js';
 import type { IdPolicy } from './safe-id.js';
+import { bytesOfEach } from './content-bytes.js';
 import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
@@ -82,31 +83,25 @@ export function createFsBlobProvider<T extends Record<string, any>>(
   }
 
   /** The content fields among `data` to store (`id`: none for a new item). Throws for a reference to other content. */
-  function blobsOf(data: Record<string, any>, id?: string): [field: string, value: unknown][] {
+  function blobsOf(data: Record<string, any>, id?: string): Record<string, unknown> {
     const given = Object.entries(data).filter(([key, value]) => contentSet.has(key) && value !== undefined);
-    return Object.entries(contentToWrite(Object.fromEntries(given), id));
+    return contentToWrite(Object.fromEntries(given), id);
   }
 
   /** Write blobs to item `id`, once the writes and deletes asked for before are done: the last one asked for stays. */
-  async function putBlobs(id: string, blobs: [field: string, value: unknown][]): Promise<void> {
-    if (blobs.length === 0) return;
+  async function putBlobs(id: string, blobs: Record<string, unknown>): Promise<void> {
+    if (Object.keys(blobs).length === 0) return;
     await inTurn(blobDir(id), async () => {
-      for (const [field, value] of blobs) await putBlob(id, field, value);
+      for (const [field, value] of await bytesOfEach(blobs)) await putBlob(id, field, value);
     });
   }
 
-  async function putBlob(id: string, field: string, content: unknown): Promise<void> {
+  async function putBlob(id: string, field: string, content: string | Uint8Array): Promise<void> {
     const path = blobPath(id, field);
     await folder.ensure();
     try {
       await makeBlobDir(id);
-      if (Buffer.isBuffer(content) || content instanceof Uint8Array) {
-        await replaceFile(path, content);
-      } else if (typeof content === 'string') {
-        await replaceFile(path, content);
-      } else {
-        await replaceFile(path, JSON.stringify(content));
-      }
+      await replaceFile(path, content);
     } catch (err) {
       throw writeError(err, id);
     }

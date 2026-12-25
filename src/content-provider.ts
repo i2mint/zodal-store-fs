@@ -16,6 +16,7 @@ import type { DataProvider, GetListParams, GetListResult } from '@zodal/store';
 import type { ProviderCapabilities } from '@zodal/store';
 import { applyQuery, compareBinary } from '@zodal/store';
 import { isContentRef } from '@zodal/core';
+import { bytesOfEach } from './content-bytes.js';
 import { contentToWrite } from './content-refs.js';
 import { isNoSuchFile, notFound, unlinkAll, writeError } from './not-found.js';
 import { storeFolder } from './store-folder.js';
@@ -160,9 +161,8 @@ export function createFsContentProvider<T extends Record<string, any>>(
     }
   }
 
-  async function writeContent(id: string, field: string, content: unknown): Promise<void> {
-    const asIs = content instanceof Uint8Array || typeof content === 'string'; // a Buffer is a Uint8Array
-    await writeItemFile(id, contentPath(id, field), asIs ? content : JSON.stringify(content));
+  async function writeContents(id: string, contents: [field: string, bytes: string | Uint8Array][]): Promise<void> {
+    for (const [field, bytes] of contents) await writeItemFile(id, contentPath(id, field), bytes);
   }
 
   async function deleteContentFiles(id: string): Promise<void> {
@@ -215,7 +215,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
   // --- The writes. Each reads before it writes, so they go one after the other (`inTurn`, below) ---
 
   async function createItem(data: Partial<T>): Promise<T> {
-    const content = contentToWrite(splitFields(data as Record<string, any>).content);
+    const content = await bytesOfEach(contentToWrite(splitFields(data as Record<string, any>).content));
     const given = (data as any)[idField];
     if (given != null && (await exists(String(given)))) {
       throw new Error(`Item already exists: ${given}`);
@@ -226,9 +226,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
     const { meta } = splitFields(withId as Record<string, any>);
 
     await writeMeta(id, meta);
-    for (const [field, value] of Object.entries(content)) {
-      await writeContent(id, field, value);
-    }
+    await writeContents(id, content);
 
     return meta as T;
   }
@@ -236,7 +234,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
   async function updateItem(id: string, data: Partial<T>): Promise<T> {
     assertIdUnchanged(id, data, idField);
     const { meta, content: given } = splitFields(data as Record<string, any>);
-    const content = contentToWrite(given, id);
+    const content = await bytesOfEach(contentToWrite(given, id));
 
     let result: Record<string, any>;
     if (Object.keys(meta).length > 0) {
@@ -247,9 +245,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
       result = await readMeta(id);
     }
 
-    for (const [field, value] of Object.entries(content)) {
-      await writeContent(id, field, value);
-    }
+    await writeContents(id, content);
 
     return result as T;
   }
@@ -295,7 +291,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
     if (!contentSet.has(field)) throw new Error(`'${field}' is not a content field`);
     // Content of no item would outlive `delete(id)`, which finds none, and go to a later item with this id.
     if (!(await exists(id))) throw notFound(id);
-    for (const value of Object.values(contentToWrite({ [field]: content }, id))) await writeContent(id, field, value);
+    await writeContents(id, await bytesOfEach(contentToWrite({ [field]: content }, id)));
     return toContentRef(id, field);
   }
 
