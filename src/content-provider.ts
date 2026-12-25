@@ -315,7 +315,7 @@ export function createFsContentProvider<T extends Record<string, any>>(
       return applyContentStrategy(meta) as T;
     },
 
-    // Each takes its arguments as they are now: the caller may change them before the call's turn comes.
+    // Each takes which fields and ids it was given now: the caller may change the object or the list before the call's turn comes.
     async create(data: Partial<T>): Promise<T> {
       const given = { ...data, [idField]: (data as any)[idField] }; // an id that a class computes is not copied by the spread
       return inTurn(basePath, () => createItem(given));

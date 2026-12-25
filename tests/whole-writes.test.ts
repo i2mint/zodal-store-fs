@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nodeFs, {
+  existsSync,
   chmodSync, closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, promises, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -127,6 +128,15 @@ describe('content written at once', () => {
       expect(readFileSync(file, 'utf-8') === short).toBe(true);
     }
     expect(leftovers(dir)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('blob: deletes an item in a folder that may not be listed', async () => {
+    const p = blobs();
+    await p.create({ id: 'a', body: short });
+    const folder = join(at('s'), 'a');
+    chmodSync(folder, 0o333);
+    await p.delete('a');
+    expect(existsSync(folder)).toBe(false);
   });
 
   it('blob: content still being written when its item is deleted goes too', async () => {

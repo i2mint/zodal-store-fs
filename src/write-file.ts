@@ -63,7 +63,8 @@ export async function leftoversIn(folder: string): Promise<string[]> {
   try {
     names = await fs.readdir(folder);
   } catch (err) {
-    if (isNoSuchFile(err)) return [];
+    // A folder that may be written to but not listed: what is in it by its name can still be removed.
+    if (isNoSuchFile(err) || ['EACCES', 'EPERM'].includes((err as NodeJS.ErrnoException).code ?? '')) return [];
     throw err;
   }
   return names.filter((name) => name.startsWith(TEMP_PREFIX) && name.endsWith(TEMP_SUFFIX)).map((name) => join(folder, name));
